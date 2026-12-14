@@ -113,11 +113,38 @@ func (s *Server) handleAuthMe(c *gin.Context) {
 		writeWithServerTime(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	writeWithServerTime(http.StatusOK, gin.H{
+	writeWithServerTime(http.StatusOK, s.authSessionBody(authSessionView{
+		Username:         p.Username,
+		Role:             role,
+		Perms:            perms,
+		TwoFactorEnabled: twoFactorState.Enabled,
+		PasskeyCount:     s.passkeyCountForAccount(c.Request.Context(), role, p.Username),
+		ExpUnix:          p.ExpUnix,
+		Nonce:            p.Nonce,
+	}))
+}
+
+// authSessionView 是 /auth/me 与登录成功响应共用的会话信息。
+type authSessionView struct {
+	Username         string
+	Role             string
+	Perms            uint32
+	TwoFactorEnabled bool
+	PasskeyCount     int
+	ExpUnix          int64
+	Nonce            string
+}
+
+func (s *Server) authSessionBody(v authSessionView) gin.H {
+	perms := v.Perms
+	return gin.H{
 		"authenticated":             true,
-		"username":                  p.Username,
-		"role":                      role,
-		"two_factor_enabled":        twoFactorState.Enabled,
+		"username":                  v.Username,
+		"role":                      v.Role,
+		"two_factor_enabled":        v.TwoFactorEnabled,
+		"passkey_allowed":           s.isPasskeyRoleAllowed(v.Role),
+		"passkey_count":             v.PasskeyCount,
+		"passkey_allow_all_users":   s.cfg.PasskeyAllowAllUsers,
 		"can_view_board":            (perms & permViewBoard) != 0,
 		"can_view_nodes":            (perms & permViewNodes) != 0,
 		"can_manage_nodes":          (perms & permManageNodes) != 0,
@@ -130,9 +157,28 @@ func (s *Server) handleAuthMe(c *gin.Context) {
 		"can_points_special_rules":  (perms & permPointsSpecialRules) != 0,
 		"can_review_requests":       (perms & permReviewRequests) != 0,
 		"can_manage_platform_users": (perms & permManagePlatformUsers) != 0,
-		"expires_at":                formatRFC3339InBeijing(time.Unix(p.ExpUnix, 0)),
-		"csrf_token":                p.Nonce,
-	})
+		"expires_at":                formatRFC3339InBeijing(time.Unix(v.ExpUnix, 0)),
+		"csrf_token":                v.Nonce,
+	}
+}
+
+// issueSessionCookie 签发 Web 登录会话 cookie；密码登录与通行密钥登录共用，保证两者会话完全一致。
+func (s *Server) issueSessionCookie(c *gin.Context, username string, role string, perms uint32, now time.Time) (sessionPayload, error) {
+	payload := sessionPayload{
+		Username: username,
+		Role:     role,
+		ExpUnix:  now.Add(time.Duration(s.cfg.SessionHours) * time.Hour).Unix(),
+		Nonce:    newNonce(),
+		Perms:    perms,
+	}
+	token, err := signSession(strings.TrimSpace(s.cfg.AuthSecret), payload)
+	if err != nil {
+		return sessionPayload{}, err
+	}
+	// SameSite=Lax：与 X-CSRF-Token 校验形成双重防护，避免跨站携带会话 cookie。
+	c.SetSameSite(http.SameSiteLaxMode)
+	c.SetCookie(sessionCookieName, token, int(time.Duration(s.cfg.SessionHours)*time.Hour/time.Second), "/", "", s.cfg.CookieSecure, true)
+	return payload, nil
 }
 
 func registerRetryAfterSeconds(d time.Duration) int {
@@ -336,24 +382,23 @@ func (s *Server) handleAuthLogin(c *gin.Context) {
 		return
 	}
 
-	secret := strings.TrimSpace(s.cfg.AuthSecret)
-	exp := time.Now().Add(time.Duration(s.cfg.SessionHours) * time.Hour).Unix()
-	token, err := signSession(secret, sessionPayload{
-		Username: req.Username,
-		Role:     role,
-		ExpUnix:  exp,
-		Nonce:    newNonce(),
-		Perms:    perms,
-	})
+	payload, err := s.issueSessionCookie(c, req.Username, role, perms, time.Now())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-
-	// SameSite=Lax：与 X-CSRF-Token 校验形成双重防护，避免跨站携带会话 cookie。
-	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie(sessionCookieName, token, int(time.Duration(s.cfg.SessionHours)*time.Hour/time.Second), "/", "", s.cfg.CookieSecure, true)
-	c.JSON(http.StatusOK, gin.H{"ok": true, "role": role})
+	body := s.authSessionBody(authSessionView{
+		Username:         req.Username,
+		Role:             role,
+		Perms:            perms,
+		TwoFactorEnabled: twoFactorState.Enabled,
+		PasskeyCount:     s.passkeyCountForAccount(c.Request.Context(), role, req.Username),
+		ExpUnix:          payload.ExpUnix,
+		Nonce:            payload.Nonce,
+	})
+	body["ok"] = true
+	body["login_method"] = "password"
+	c.JSON(http.StatusOK, body)
 }
 
 func (s *Server) handleAuthLogout(c *gin.Context) {

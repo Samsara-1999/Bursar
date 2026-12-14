@@ -61,6 +61,16 @@ type Config struct {
 	TurnstileSecretKey         string   `yaml:"turnstile_secret_key"`
 	TurnstileExpectedHostnames []string `yaml:"turnstile_expected_hostnames"`
 
+	// 通行密钥（WebAuthn / Passkey）登录。
+	// PasskeyAllowAllUsers=false 时只有 admin 与 power_user 能注册和使用通行密钥；true 时普通用户也可以。
+	// PasskeyRPID 为空时按请求的 Origin 主机名推导（反向代理下与 Host / X-Forwarded-Host 校验一致）。
+	// PasskeyRPOrigins 为空时只接受与请求主机一致的 https Origin（本机开发允许 http://localhost）。
+	// PasskeyRPDisplayName 为空时使用平台名称。
+	PasskeyAllowAllUsers bool     `yaml:"passkey_allow_all_users"`
+	PasskeyRPID          string   `yaml:"passkey_rp_id"`
+	PasskeyRPOrigins     []string `yaml:"passkey_rp_origins"`
+	PasskeyRPDisplayName string   `yaml:"passkey_rp_display_name"`
+
 	// 邮件找回密码默认配置（可在管理员页面里在线修改）
 	SMTPHost  string `yaml:"smtp_host"`
 	SMTPPort  int    `yaml:"smtp_port"`
@@ -284,6 +294,9 @@ func (c *Config) Validate() error {
 		}
 		c.TurnstileExpectedHostnames = hostnames
 	}
+	if err := c.validatePasskey(); err != nil {
+		return err
+	}
 	if c.SMTPPort < 0 || c.SMTPPort > 65535 {
 		return errors.New("smtp_port 必须在 [0, 65535]")
 	}
@@ -416,10 +429,34 @@ func (c *Config) applyEnvOverrides(lookup func(string) (string, bool)) error {
 	str("GPUOPS_WEB_DIR", &c.WebDir)
 	str("GPUOPS_HA_TOKEN", &c.HAToken)
 
+	// 通行密钥：同时接受不带前缀的 PASSKEY_* 与带前缀的 GPUOPS_PASSKEY_*，两者都设置时带前缀的生效。
+	for _, prefix := range []string{"PASSKEY_", "GPUOPS_PASSKEY_"} {
+		str(prefix+"RP_ID", &c.PasskeyRPID)
+		str(prefix+"RP_DISPLAY_NAME", &c.PasskeyRPDisplayName)
+		if v, ok := lookup(prefix + "RP_ORIGINS"); ok && strings.TrimSpace(v) != "" {
+			c.PasskeyRPOrigins = splitConfigList(v)
+		}
+		if err := boolean(prefix+"ALLOW_ALL_USERS", &c.PasskeyAllowAllUsers); err != nil {
+			return err
+		}
+	}
+
 	if err := boolean("GPUOPS_COOKIE_SECURE", &c.CookieSecure); err != nil {
 		return err
 	}
 	return boolean("GPUOPS_DRY_RUN", &c.DryRun)
+}
+
+// splitConfigList 解析逗号分隔的环境变量列表，忽略空白项。
+func splitConfigList(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if v := strings.TrimSpace(part); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func fileExists(path string) bool {

@@ -957,3 +957,139 @@ CREATE TABLE IF NOT EXISTS monthly_points_reset_runs (
     changed_users INT NOT NULL DEFAULT 0,
     forced BOOLEAN NOT NULL DEFAULT FALSE
 );
+
+-- WebAuthn 通行密钥（Passkey）凭证
+CREATE TABLE IF NOT EXISTS account_passkeys (
+    id BIGSERIAL PRIMARY KEY,
+    role TEXT NOT NULL,
+    username TEXT NOT NULL,
+    user_handle BYTEA NOT NULL,
+    credential_id BYTEA NOT NULL UNIQUE,
+    public_key BYTEA NOT NULL,
+    attestation_type TEXT NOT NULL DEFAULT '',
+    attestation_format TEXT NOT NULL DEFAULT '',
+    aaguid BYTEA,
+    sign_count BIGINT NOT NULL DEFAULT 0,
+    clone_warning BOOLEAN NOT NULL DEFAULT FALSE,
+    transports TEXT NOT NULL DEFAULT '',
+    backup_eligible BOOLEAN NOT NULL DEFAULT FALSE,
+    backup_state BOOLEAN NOT NULL DEFAULT FALSE,
+    rp_id TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_used_at TIMESTAMPTZ,
+    CONSTRAINT account_passkeys_role_check
+        CHECK (role IN ('admin', 'power_user', 'user')),
+    CONSTRAINT account_passkeys_sign_count_check
+        CHECK (sign_count >= 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_account_passkeys_role_username
+ON account_passkeys(role, username);
+
+CREATE INDEX IF NOT EXISTS idx_account_passkeys_user_handle
+ON account_passkeys(user_handle);
+
+-- 占卡声明：用户在已绑定节点上声明正在占用的 GPU（active / released / expired）
+CREATE TABLE IF NOT EXISTS node_gpu_notices (
+    id BIGSERIAL PRIMARY KEY,
+    node_id TEXT NOT NULL,
+    username TEXT NOT NULL,
+    gpu_indices_json TEXT NOT NULL DEFAULT '[]',
+    task_type TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    allow_request BOOLEAN NOT NULL DEFAULT TRUE,
+    starts_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT node_gpu_notices_status_check
+        CHECK (status IN ('active', 'released', 'expired'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_node_gpu_notices_node_status_expires
+ON node_gpu_notices(node_id, status, expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_node_gpu_notices_username_status
+ON node_gpu_notices(username, status);
+
+-- 同节点约卡 / 借卡提醒（to_username 为空表示发给该节点所有用户）
+CREATE TABLE IF NOT EXISTS node_gpu_requests (
+    id BIGSERIAL PRIMARY KEY,
+    node_id TEXT NOT NULL,
+    notice_id BIGINT,
+    from_username TEXT NOT NULL,
+    to_username TEXT NOT NULL DEFAULT '',
+    gpu_indices_json TEXT NOT NULL DEFAULT '[]',
+    duration_hours DOUBLE PRECISION NOT NULL DEFAULT 2,
+    message TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    reply_message TEXT NOT NULL DEFAULT '',
+    replied_by TEXT NOT NULL DEFAULT '',
+    replied_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT node_gpu_requests_status_check
+        CHECK (status IN ('pending', 'accepted', 'declined', 'cancelled'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_node_gpu_requests_node_status_created
+ON node_gpu_requests(node_id, status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_node_gpu_requests_from_created
+ON node_gpu_requests(from_username, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_node_gpu_requests_to_status
+ON node_gpu_requests(to_username, status);
+
+-- 积分申请：审批通过后自动加分（每个用户同一时间只能有一条待审批申请）
+CREATE TABLE IF NOT EXISTS points_requests (
+    request_id BIGSERIAL PRIMARY KEY,
+    username TEXT NOT NULL,
+    points_type TEXT NOT NULL DEFAULT 'general',
+    node_id TEXT NOT NULL DEFAULT '',
+    requested_amount DOUBLE PRECISION NOT NULL CHECK (requested_amount > 0),
+    approved_amount DOUBLE PRECISION,
+    category TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    reviewed_by TEXT NOT NULL DEFAULT '',
+    review_note TEXT NOT NULL DEFAULT '',
+    reviewed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT points_requests_points_type_check
+        CHECK (points_type IN ('general', 'node_exclusive')),
+    CONSTRAINT points_requests_status_check
+        CHECK (status IN ('pending', 'approved', 'rejected')),
+    CONSTRAINT points_requests_approved_amount_check
+        CHECK (approved_amount IS NULL OR approved_amount > 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_points_requests_username_status_created
+ON points_requests(username, status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_points_requests_status_created
+ON points_requests(status, created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_points_requests_one_pending_per_user
+ON points_requests(username)
+WHERE status = 'pending';
+
+-- 同节点身份互见：约卡请求被接受后，发起人与接受人在该节点上互相可见用户名与姓名
+-- （user_a < user_b，按字节序；两列使用 "C" 排序规则，与控制器的字符串比较一致）
+CREATE TABLE IF NOT EXISTS node_peer_contacts (
+    node_id TEXT NOT NULL,
+    user_a TEXT COLLATE "C" NOT NULL,
+    user_b TEXT COLLATE "C" NOT NULL,
+    revealed_by_request_id BIGINT,
+    revealed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (node_id, user_a, user_b),
+    CONSTRAINT node_peer_contacts_user_order_check
+        CHECK (user_a < user_b)
+);
+
+CREATE INDEX IF NOT EXISTS idx_node_peer_contacts_user_a
+ON node_peer_contacts(user_a, node_id);
+
+CREATE INDEX IF NOT EXISTS idx_node_peer_contacts_user_b
+ON node_peer_contacts(user_b, node_id);

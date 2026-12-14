@@ -53,6 +53,17 @@ type Server struct {
 	securitySignalSeen map[string]securitySignalState // key: node_id::event_type
 	haSyncMu           sync.Mutex
 	haSyncRunning      bool
+
+	// 通行密钥：进行中的 WebAuthn 仪式（内存，5 分钟有效、单次使用）。
+	// passkeyStore 为空时使用 store；单元测试可注入内存实现。
+	passkeyCeremoniesMu sync.Mutex
+	passkeyCeremonies   *passkeyCeremonyStore
+	passkeyStore        passkeyBackend
+
+	// 我的节点看板 / 占卡声明 / 约卡请求 / 积分申请：userWorkspaceStore 为空时使用 store，
+	// userWorkspaceClock 为空时使用 time.Now；单元测试可注入内存实现与固定时钟。
+	userWorkspaceStore userWorkspaceBackend
+	userWorkspaceClock func() time.Time
 }
 
 type securitySignalState struct {
@@ -94,6 +105,7 @@ func NewServer(cfg Config, store *Store) *Server {
 		agentSessionState:  make(map[string]string),
 		agentAuthLog:       newAgentAuthFailureLogger(agentAuthFailureLogWindow),
 		securitySignalSeen: make(map[string]securitySignalState),
+		passkeyCeremonies:  newPasskeyCeremonyStore(passkeyCeremonyTTL, passkeyCeremonyMaxPending),
 	}
 }
 
@@ -1276,6 +1288,14 @@ func (s *Server) RouterWeb() *gin.Engine {
 	api.POST("/auth/2fa/setup", s.authSession(), s.handleAuthTwoFactorSetupBegin)
 	api.POST("/auth/2fa/enable", s.authSession(), s.handleAuthTwoFactorEnable)
 	api.POST("/auth/2fa/disable", s.authSession(), s.handleAuthTwoFactorDisable)
+	// 通行密钥：管理接口走会话 + CSRF；登录接口公开（不需要 CSRF，完成请求校验同源 Origin）。
+	api.GET("/auth/passkeys", s.authSession(), s.handleAuthPasskeysList)
+	api.POST("/auth/passkeys/register/begin", s.authSession(), s.handleAuthPasskeyRegisterBegin)
+	api.POST("/auth/passkeys/register/finish", s.authSession(), s.handleAuthPasskeyRegisterFinish)
+	api.PATCH("/auth/passkeys/:id", s.authSession(), s.handleAuthPasskeyRename)
+	api.DELETE("/auth/passkeys/:id", s.authSession(), s.handleAuthPasskeyDelete)
+	api.POST("/auth/passkeys/login/begin", s.handleAuthPasskeyLoginBegin)
+	api.POST("/auth/passkeys/login/finish", s.handleAuthPasskeyLoginFinish)
 	api.POST("/auth/register", s.handleAuthRegister)
 	api.GET("/auth/register/captcha", s.handleAuthRegisterCaptcha)
 	api.GET("/auth/register/check", s.handleAuthRegisterCheck)
@@ -1309,6 +1329,8 @@ func (s *Server) RouterWeb() *gin.Engine {
 	user.GET("/requests", s.handleUserRequestsList)
 	user.POST("/requests/bind", s.handleUserBindRequestsCreate)
 	user.POST("/requests/open", s.handleUserOpenRequestCreate)
+	// 我的节点看板、占卡声明、同节点约卡请求与积分申请（见 user_workspace.go）。
+	s.registerUserWorkspaceRoutes(user)
 
 	admin := api.Group("/admin")
 	admin.Use(s.authAdmin())
@@ -1338,7 +1360,7 @@ func (s *Server) RouterWeb() *gin.Engine {
 	admin.GET("/prices", s.requireSuperAdmin(), s.handleAdminPrices)
 	admin.POST("/prices", s.requireSuperAdmin(), s.handleAdminSetPrice)
 	admin.GET("/requests", s.requireReviewPermission(), s.handleAdminRequestsList)
-	admin.GET("/navigation-summary", s.requireReviewPermission(), s.handleAdminNavigationSummary)
+	admin.GET("/navigation-summary", s.requireReviewOrPointsUsersPermission(), s.handleAdminNavigationSummary)
 	admin.GET("/registration-requests/overview", s.requireReviewPermission(), s.handleAdminRegistrationRequestsOverview)
 	admin.POST("/registration-requests/:id/approve", s.requireReviewPermission(), s.handleAdminRegistrationRequestApprove)
 	admin.POST("/registration-requests/:id/reject", s.requireReviewPermission(), s.handleAdminRegistrationRequestReject)
@@ -1464,6 +1486,7 @@ func (s *Server) RouterWeb() *gin.Engine {
 	admin.GET("/points/users", s.requirePointsUsersPermission(), s.handleAdminPointsUsers)
 	admin.GET("/points/records", s.requirePointsRecordsPermission(), s.handleAdminPointsRecords)
 	admin.POST("/points/adjust", s.requirePointsUsersPermission(), s.handleAdminPointsAdjust)
+	s.registerAdminPointsRequestRoutes(admin)
 	admin.POST("/points/batch-grant", s.requirePointsBatchAllPermission(), s.handleAdminPointsBatchGrant)
 	admin.POST("/points/batch-adjust-users", s.requirePointsBatchFilteredPermission(), s.handleAdminPointsBatchAdjustUsers)
 	admin.POST("/points/batch-set-users", s.requirePointsBatchFilteredPermission(), s.handleAdminPointsBatchSetUsers)
@@ -1485,22 +1508,33 @@ func (s *Server) RouterWeb() *gin.Engine {
 	return r
 }
 
+// handleAdminNavigationSummary 返回导航栏待办数。调用方只拿到自己有权限处理的计数，其余为 0：
+// 注册 / 资料审核需审核权限，开通 / 解绑仅限管理员，积分申请需“积分用户管理”权限。
 func (s *Server) handleAdminNavigationSummary(c *gin.Context) {
 	ctx := c.Request.Context()
-	registrationPending := s.queryCount(ctx, `SELECT COUNT(1) FROM registration_requests WHERE status='pending'`)
-	profilePending := s.queryCount(ctx, `SELECT COUNT(1) FROM profile_change_requests WHERE status='pending'`)
+	registrationPending := int64(0)
+	profilePending := int64(0)
+	if canReviewRequests(c) {
+		registrationPending = s.queryCount(ctx, `SELECT COUNT(1) FROM registration_requests WHERE status='pending'`)
+		profilePending = s.queryCount(ctx, `SELECT COUNT(1) FROM profile_change_requests WHERE status='pending'`)
+	}
 	openPending := int64(0)
 	unbindPending := int64(0)
 	if strings.TrimSpace(c.GetString("auth_role")) == "admin" {
 		openPending = s.queryCount(ctx, `SELECT COUNT(1) FROM user_requests WHERE status='pending' AND request_type='open'`)
 		unbindPending = s.queryCount(ctx, `SELECT COUNT(1) FROM user_requests WHERE status='pending' AND request_type='unbind'`)
 	}
+	pointsRequestPending := int64(0)
+	if canReviewPointsRequests(c) {
+		pointsRequestPending = s.queryCount(ctx, `SELECT COUNT(1) FROM points_requests WHERE status='pending'`)
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"review_pending":       registrationPending + profilePending,
-		"registration_pending": registrationPending,
-		"profile_pending":      profilePending,
-		"open_pending":         openPending,
-		"unbind_pending":       unbindPending,
+		"review_pending":         registrationPending + profilePending,
+		"registration_pending":   registrationPending,
+		"profile_pending":        profilePending,
+		"open_pending":           openPending,
+		"unbind_pending":         unbindPending,
+		"points_request_pending": pointsRequestPending,
 	})
 }
 
@@ -1984,12 +2018,29 @@ func (s *Server) adminUsernameSet(ctx context.Context) (map[string]struct{}, err
 
 func (s *Server) requireReviewPermission() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		role := getAuthRole(c)
-		if role == "admin" {
+		if canReviewRequests(c) {
 			c.Next()
 			return
 		}
-		if role == "power_user" && (getAuthPerms(c)&permReviewRequests) != 0 {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+	}
+}
+
+// canReviewRequests：管理员，或有审核权限的高级用户。
+func canReviewRequests(c *gin.Context) bool {
+	switch getAuthRole(c) {
+	case "admin":
+		return true
+	case "power_user":
+		return getAuthPerms(c)&permReviewRequests != 0
+	}
+	return false
+}
+
+// requireReviewOrPointsUsersPermission 用于导航待办数：有审核权限或积分申请审批权限之一即可。
+func (s *Server) requireReviewOrPointsUsersPermission() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if canReviewRequests(c) || canReviewPointsRequests(c) {
 			c.Next()
 			return
 		}

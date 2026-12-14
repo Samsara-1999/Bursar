@@ -105,3 +105,11 @@ telemetry_retention_days: 30
 # 每日清理时间（北京时间 HH:MM），不能落在 02:00–03:59（每日备份与主备同步窗口）
 telemetry_prune_time: "04:30"
 telemetry_prune_batch_size: 5000
+
+# 通行密钥（WebAuthn / Passkey，也可通过 PASSKEY_* / GPUOPS_PASSKEY_* 环境变量设置）
+# 默认仅管理员与高级用户可用；设为 true 后向普通用户一并开放
+passkey_allow_all_users: false
+# 留空时默认从请求 Origin / X-Forwarded-Host / Host 自动推导（需通过 HTTPS 域名或 localhost 访问）
+passkey_rp_id: ""
+passkey_rp_origins: []
+passkey_rp_display_name: ""

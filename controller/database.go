@@ -9738,6 +9738,10 @@ func (s *Store) DemotePowerUserToPlatformUser(ctx context.Context, username stri
 		if n == 0 {
 			return sql.ErrNoRows
 		}
+		// 高级用户身份撤销后，以该身份注册的通行密钥随之失效。
+		if err := deleteAccountPasskeysTx(ctx, tx, "power_user", username); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `
 UPDATE user_accounts
 SET role='user', updated_at=NOW()
@@ -9902,18 +9906,20 @@ func (s *Store) DeletePowerUser(ctx context.Context, username string) error {
 	if username == "" {
 		return errors.New("username 不能为空")
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM power_users WHERE username=$1`, username)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM power_users WHERE username=$1`, username)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return sql.ErrNoRows
+		}
+		return deleteAccountPasskeysTx(ctx, tx, "power_user", username)
+	})
 }
 
 func (s *Store) resolveInitialGeneralBalanceTx(
@@ -12204,6 +12210,15 @@ WHERE billing_username=$1 OR old_username=$1 OR new_username=$1`, username); err
 	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE username=$1`, username); err != nil {
 		return DeletedUserAccount{}, err
 	}
+	// 通行密钥不随账号归档：恢复账号后需要重新添加，避免同名新账号继承旧凭证。
+	if err := deleteAccountPasskeysTx(ctx, tx, "user", username); err != nil {
+		return DeletedUserAccount{}, err
+	}
+	// 占卡声明、约卡请求、积分申请与同节点互见记录（node_peer_contacts）都是临时协作数据，
+	// 与积分记录一样不随账号归档；恢复账号或同名新账号不会继承旧的互见关系。
+	if err := deleteUserWorkspaceRowsTx(ctx, tx, username); err != nil {
+		return DeletedUserAccount{}, err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM user_accounts WHERE username=$1`, username); err != nil {
 		return DeletedUserAccount{}, err
 	}
@@ -14245,6 +14260,9 @@ ON CONFLICT (username) DO UPDATE SET
 		if _, err := tx.ExecContext(ctx, `DELETE FROM power_users WHERE username=$1`, in.Username); err != nil {
 			return false, false, false, err
 		}
+		if err := deleteAccountPasskeysTx(ctx, tx, "power_user", in.Username); err != nil {
+			return false, false, false, err
+		}
 	}
 
 	return !existing, promoted && in.Role == "power_user", demoted, nil
@@ -14945,6 +14963,12 @@ WHERE username=$1`, r.OldUsername, r.NewUsername, strings.ToLower(r.NewEmail), r
 				return ProfileChangeRequest{}, err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE profile_change_requests SET billing_username=$2 WHERE billing_username=$1`, r.OldUsername, r.NewUsername); err != nil {
+				return ProfileChangeRequest{}, err
+			}
+			if err := renameAccountPasskeysTx(ctx, tx, "user", r.OldUsername, r.NewUsername); err != nil {
+				return ProfileChangeRequest{}, err
+			}
+			if err := renameUserWorkspaceRowsTx(ctx, tx, r.OldUsername, r.NewUsername); err != nil {
 				return ProfileChangeRequest{}, err
 			}
 		}
