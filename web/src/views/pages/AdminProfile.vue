@@ -31,6 +31,7 @@
     </el-form>
 
     <TwoFactorSettingsCard />
+    <PasskeySettingsCard />
   </el-card>
 </template>
 
@@ -41,6 +42,7 @@ import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
 import { UserFilled } from "@element-plus/icons-vue";
 import TwoFactorSettingsCard from "../../components/TwoFactorSettingsCard.vue";
+import PasskeySettingsCard from "../../components/PasskeySettingsCard.vue";
 
 const loading = ref(false);
 const error = ref("");

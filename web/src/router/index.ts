@@ -4,6 +4,7 @@ import { authState, refreshAuth } from "../lib/authStore";
 const Layout = () => import("../views/Layout.vue");
 const Login = () => import("../views/pages/Login.vue");
 const UserBalance = () => import("../views/pages/UserBalance.vue");
+const UserNodes = () => import("../views/pages/UserNodes.vue");
 const UserUsage = () => import("../views/pages/UserUsage.vue");
 const UserProfile = () => import("../views/pages/UserProfile.vue");
 const UserNotices = () => import("../views/pages/UserNotices.vue");
@@ -66,6 +67,7 @@ export const router = createRouter({
       children: [
         { path: "", redirect: "/user/balance" },
         { path: "user/balance", component: UserBalance },
+        { path: "user/nodes", component: UserNodes },
         { path: "user/profile", component: UserProfile },
         { path: "user/usage", component: UserUsage },
         { path: "user/notices", component: UserNotices },

@@ -42,6 +42,9 @@ export type AuthMeResp = {
   username?: string;
   role?: string;
   two_factor_enabled?: boolean;
+  passkey_allowed?: boolean;
+  passkey_count?: number;
+  passkey_allow_all_users?: boolean;
   can_view_board?: boolean;
   can_view_nodes?: boolean;
   can_manage_nodes?: boolean;
@@ -70,6 +73,138 @@ export type PlatformSettings = {
   registration_allowed_email_domains: string[];
   provision_ssh_host: string;
   setup_completed: boolean;
+};
+
+export type PasskeyItem = {
+  id: number;
+  name: string;
+  transports?: string[];
+  backup_eligible?: boolean;
+  backup_state?: boolean;
+  created_at: string;
+  last_used_at?: string;
+};
+
+export type PasskeyListResp = {
+  allowed: boolean;
+  allow_all_users: boolean;
+  items: PasskeyItem[];
+};
+
+export type PasskeyCeremonyBeginResp = {
+  challenge_id: string;
+  publicKey: Record<string, any>;
+};
+
+export type UserLiveGPU = {
+  index: number;
+  name: string;
+  utilization_percent: number;
+  memory_used_mb: number;
+  memory_total_mb: number;
+  temperature_c?: number;
+  compute_processes: number;
+  idle: boolean;
+  exclusive_mine?: boolean;
+  exclusive_other?: boolean;
+};
+
+export type UserLiveDiskMount = {
+  mountpoint: string;
+  used_gb: number;
+  total_gb: number;
+  used_percent: number;
+};
+
+export type UserLivePeer = {
+  username: string;
+  display_name: string;
+};
+
+export type NodeGPUNotice = {
+  id: number;
+  node_id: string;
+  username: string;
+  display_name?: string;
+  is_mine?: boolean;
+  identity_revealed?: boolean;
+  gpu_indices: number[];
+  task_type: string;
+  note: string;
+  allow_request: boolean;
+  starts_at: string;
+  expires_at: string;
+  status: string;
+  created_at: string;
+};
+
+export type UserLiveNode = {
+  node_id: string;
+  local_username: string;
+  online: boolean;
+  last_heartbeat_at?: string;
+  cpu_model?: string;
+  cpu_count?: number;
+  gpu_model?: string;
+  gpu_count?: number;
+  cpu_percent_sum?: number;
+  memory_used_mb?: number;
+  memory_total_mb?: number;
+  disk_mounts?: UserLiveDiskMount[];
+  billing_enabled?: boolean;
+  effective_gpu_price_per_minute?: number;
+  effective_cpu_price_per_core_minute?: number;
+  home_quota_mountpoint?: string;
+  home_quota_used_mb?: number;
+  home_quota_soft_mb?: number;
+  home_quota_hard_mb?: number;
+  ssh_host?: string;
+  gpus: UserLiveGPU[];
+  notices: NodeGPUNotice[];
+  peers: UserLivePeer[];
+};
+
+export type NodeGPURequest = {
+  id: number;
+  node_id: string;
+  notice_id?: number | null;
+  from_username: string;
+  from_display_name?: string;
+  to_username: string;
+  to_display_name?: string;
+  is_broadcast?: boolean;
+  identity_revealed?: boolean;
+  gpu_indices: number[];
+  duration_hours: number;
+  message: string;
+  status: string;
+  reply_message?: string;
+  replied_by?: string;
+  replied_by_display_name?: string;
+  replied_at?: string | null;
+  created_at: string;
+  is_outgoing?: boolean;
+  can_respond?: boolean;
+};
+
+export type PointsRequest = {
+  request_id: number;
+  username: string;
+  real_name?: string;
+  student_id?: string;
+  advisor?: string;
+  current_general_balance?: number;
+  points_type: "general" | "node_exclusive";
+  node_id?: string;
+  requested_amount: number;
+  approved_amount?: number | null;
+  category: string;
+  reason: string;
+  status: "pending" | "approved" | "rejected";
+  reviewed_by?: string;
+  review_note?: string;
+  reviewed_at?: string | null;
+  created_at: string;
 };
 
 export type UserGuidelineResp = {
@@ -1397,22 +1532,26 @@ export class ApiClient {
     return (await res.json()) as T;
   }
 
-  private async postJson<T>(path: string, body: unknown, headers: Record<string, string> = {}): Promise<T> {
+  private async requestJson<T>(method: "POST" | "PATCH" | "DELETE", path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
     const doReq = async (): Promise<Response> => {
-      return await fetch(this.url(path), {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...this.csrfHeaders(), ...headers },
-        body: JSON.stringify(body),
+      const init: RequestInit = {
+        method,
+        headers: {
+          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...this.csrfHeaders(),
+          ...headers,
+        },
         credentials: "include",
-      });
+      };
+      if (body !== undefined) {
+        init.body = JSON.stringify(body);
+      }
+      return await fetch(this.url(path), init);
     };
 
     let res = await doReq();
     if (!res.ok) {
       const text = await this.readText(res);
-
-      // Web 登录会话下：可能是 CSRF token 过期（服务端会返回 csrf_required）。
-      // 仅在“未使用 Bearer admin_token”时尝试刷新一次 CSRF。
       if (res.status === 403 && !this.adminToken && text.includes("csrf_required")) {
         try {
           const me = await this.authMe();
@@ -1422,13 +1561,24 @@ export class ApiClient {
             if (res.ok) return (await res.json()) as T;
           }
         } catch {
-          // 忽略刷新失败，走原始错误输出
+          // ignore
         }
       }
-
       throw normalizeServerError(res.status, text);
     }
     return (await res.json()) as T;
+  }
+
+  private async postJson<T>(path: string, body: unknown, headers: Record<string, string> = {}): Promise<T> {
+    return await this.requestJson<T>("POST", path, body, headers);
+  }
+
+  private async patchJson<T>(path: string, body: unknown, headers: Record<string, string> = {}): Promise<T> {
+    return await this.requestJson<T>("PATCH", path, body, headers);
+  }
+
+  private async deleteJson<T>(path: string, headers: Record<string, string> = {}): Promise<T> {
+    return await this.requestJson<T>("DELETE", path, undefined, headers);
   }
 
   private async postJsonTryPaths<T>(paths: string[], body: unknown, headers: Record<string, string> = {}): Promise<T> {
@@ -1561,8 +1711,119 @@ export class ApiClient {
     return await this.postJson("/api/auth/2fa/disable", { password, code });
   }
 
+  async authPasskeysList(): Promise<PasskeyListResp> {
+    return await this.getJson("/api/auth/passkeys");
+  }
+
+  async authPasskeyRegisterBegin(): Promise<PasskeyCeremonyBeginResp> {
+    return await this.postJson("/api/auth/passkeys/register/begin", {});
+  }
+
+  async authPasskeyRegisterFinish(challengeId: string, name: string, credential: Record<string, any>): Promise<{ item: PasskeyItem }> {
+    return await this.postJson("/api/auth/passkeys/register/finish", {
+      challenge_id: challengeId,
+      name,
+      credential,
+    });
+  }
+
+  async authPasskeyRename(id: number, name: string): Promise<{ ok: boolean }> {
+    return await this.patchJson(`/api/auth/passkeys/${encodeURIComponent(String(id))}`, { name });
+  }
+
+  async authPasskeyDelete(id: number): Promise<{ ok: boolean }> {
+    return await this.deleteJson(`/api/auth/passkeys/${encodeURIComponent(String(id))}`);
+  }
+
+  async authPasskeyLoginBegin(username = ""): Promise<PasskeyCeremonyBeginResp> {
+    return await this.postJson("/api/auth/passkeys/login/begin", { username: username.trim() });
+  }
+
+  async authPasskeyLoginFinish(challengeId: string, credential: Record<string, any>): Promise<{ ok?: boolean; authenticated?: boolean }> {
+    return await this.postJson("/api/auth/passkeys/login/finish", {
+      challenge_id: challengeId,
+      credential,
+    });
+  }
+
   async authLogout(): Promise<{ ok: boolean }> {
     return await this.postJson("/api/auth/logout", {});
+  }
+
+  async userNodesLive(): Promise<{ nodes: UserLiveNode[] }> {
+    return await this.getJson("/api/user/nodes/live");
+  }
+
+  async userCreateNodeGPUNotice(
+    nodeId: string,
+    payload: { gpu_indices: number[]; duration_hours: number; task_type: string; note: string; allow_request: boolean },
+  ): Promise<{ ok: boolean; notice: NodeGPUNotice }> {
+    return await this.postJson(`/api/user/nodes/${encodeURIComponent(nodeId)}/gpu-notices`, payload);
+  }
+
+  async userReleaseNodeGPUNotice(nodeId: string, id: number): Promise<{ ok: boolean }> {
+    return await this.postJson(`/api/user/nodes/${encodeURIComponent(nodeId)}/gpu-notices/${encodeURIComponent(String(id))}/release`, {});
+  }
+
+  async userExtendNodeGPUNotice(nodeId: string, id: number, addHours: number): Promise<{ ok: boolean; notice: NodeGPUNotice }> {
+    return await this.postJson(`/api/user/nodes/${encodeURIComponent(nodeId)}/gpu-notices/${encodeURIComponent(String(id))}/extend`, {
+      add_hours: addHours,
+    });
+  }
+
+  async userNodeGPURequests(): Promise<{ items: NodeGPURequest[]; pending_incoming_count: number }> {
+    return await this.getJson("/api/user/nodes/gpu-requests");
+  }
+
+  async userCreateNodeGPURequest(
+    nodeId: string,
+    payload: { notice_id?: number; to_username?: string; gpu_indices: number[]; duration_hours: number; message: string },
+  ): Promise<{ ok: boolean; request: NodeGPURequest }> {
+    return await this.postJson(`/api/user/nodes/${encodeURIComponent(nodeId)}/gpu-requests`, payload);
+  }
+
+  async userRespondNodeGPURequest(
+    id: number,
+    action: "accept" | "decline" | "cancel",
+    replyMessage = "",
+  ): Promise<{ ok: boolean; request: NodeGPURequest }> {
+    return await this.postJson(`/api/user/nodes/gpu-requests/${encodeURIComponent(String(id))}/respond`, {
+      action,
+      reply_message: replyMessage,
+    });
+  }
+
+  async userPointsRequests(): Promise<{ items: PointsRequest[] }> {
+    return await this.getJson("/api/user/points-requests");
+  }
+
+  async userCreatePointsRequest(payload: {
+    points_type: "general" | "node_exclusive";
+    node_id?: string;
+    requested_amount: number;
+    category: string;
+    reason: string;
+  }): Promise<{ ok: boolean; item: PointsRequest }> {
+    return await this.postJson("/api/user/points-requests", payload);
+  }
+
+  async adminPointsRequests(status: "pending" | "approved" | "rejected" | "all" = "all"): Promise<{ items: PointsRequest[] }> {
+    return await this.getJson(`/api/admin/points-requests?status=${encodeURIComponent(status)}`, this.adminHeaders());
+  }
+
+  async adminApprovePointsRequest(
+    id: number,
+    payload: { approved_amount?: number; review_note?: string },
+  ): Promise<{ ok: boolean; item: PointsRequest }> {
+    return await this.postJson(`/api/admin/points-requests/${encodeURIComponent(String(id))}/approve`, payload, this.adminHeaders());
+  }
+
+  async adminRejectPointsRequest(id: number, reviewNote: string): Promise<{ ok: boolean; item: PointsRequest }> {
+    return await this.postJson(
+      `/api/admin/points-requests/${encodeURIComponent(String(id))}/reject`,
+      { review_note: reviewNote },
+      this.adminHeaders(),
+    );
   }
 
   async announcements(limit = 20): Promise<{ announcements: Announcement[] }> {
@@ -2691,6 +2952,7 @@ export class ApiClient {
     review_pending: number;
     registration_pending: number;
     profile_pending: number;
+    points_request_pending?: number;
     open_pending: number;
     unbind_pending: number;
   }> {

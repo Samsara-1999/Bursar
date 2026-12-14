@@ -37,7 +37,7 @@
             <el-input
               v-model="username"
               size="large"
-              autocomplete="username"
+              autocomplete="username webauthn"
               :prefix-icon="User"
               :placeholder="t('请输入平台账号', 'Enter your platform account')"
               @keyup.enter="doLogin"
@@ -95,6 +95,18 @@
 
         <el-button :loading="loading" type="primary" class="login-btn" size="large" @click="doLogin">{{ t("立即登录", "Sign In") }}</el-button>
 
+        <el-button
+          v-if="canUsePasskeyLogin"
+          :loading="passkeyLoading"
+          class="passkey-login-btn"
+          size="large"
+          plain
+          @click="doPasskeyLogin"
+        >
+          <el-icon style="margin-right: 6px"><Key /></el-icon>
+          {{ t("使用通行密钥登录", "Sign in with Passkey") }}
+        </el-button>
+
         <div class="actions">
           <router-link to="/register">{{ t("注册申请", "Register") }}</router-link>
           <router-link to="/forgot-password">{{ t("找回密码", "Forgot Password") }}</router-link>
@@ -105,10 +117,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { login, authState } from "../../lib/authStore";
-import { ApiClient } from "../../lib/api";
+import { login, loginWithPasskey, authState } from "../../lib/authStore";
+import { ApiClient, type PasskeyCeremonyBeginResp } from "../../lib/api";
+import {
+  getPasskeyAssertion,
+  isConditionalPasskeyAvailable,
+  isPasskeySupported,
+  isWebAuthnSecureContext,
+} from "../../lib/webauthn";
 import { settingsState } from "../../lib/settingsStore";
 import { pickText, toggleUiLanguage, uiLocaleState } from "../../lib/uiLocale";
 import { deviceState } from "../../lib/device";
@@ -118,6 +136,70 @@ import TurnstileWidget from "../../components/TurnstileWidget.vue";
 const router = useRouter();
 const isMobile = computed(() => deviceState.isMobile);
 const loading = ref(false);
+const passkeyLoading = ref(false);
+const canUsePasskeyLogin = computed(() => isPasskeySupported() && isWebAuthnSecureContext());
+let prefetchedPasskey: { data: PasskeyCeremonyBeginResp; fetchedAt: number } | null = null;
+let conditionalAbort: AbortController | null = null;
+let conditionalPending: Promise<void> | null = null;
+
+async function stopConditionalPasskey() {
+  if (conditionalAbort) {
+    conditionalAbort.abort();
+    conditionalAbort = null;
+  }
+  if (conditionalPending) {
+    try {
+      await Promise.race([conditionalPending, new Promise((resolve) => setTimeout(resolve, 120))]);
+    } catch {
+      // ignore
+    }
+    conditionalPending = null;
+  }
+}
+
+async function prefetchPasskeyChallenge(): Promise<PasskeyCeremonyBeginResp | null> {
+  if (!canUsePasskeyLogin.value) return null;
+  try {
+    const client = new ApiClient(settingsState.baseUrl);
+    const data = await client.authPasskeyLoginBegin("");
+    prefetchedPasskey = { data, fetchedAt: Date.now() };
+    return data;
+  } catch {
+    prefetchedPasskey = null;
+    return null;
+  }
+}
+
+async function startConditionalPasskey() {
+  // 移动端部分浏览器同时挂起 conditional 请求会与点击按钮触发的 credentials.get 冲突导致秒报 NotAllowedError
+  if (!canUsePasskeyLogin.value || isMobile.value) return;
+  const available = await isConditionalPasskeyAvailable();
+  if (!available) return;
+  await stopConditionalPasskey();
+  const run = (async () => {
+    try {
+      const client = new ApiClient(settingsState.baseUrl);
+      const begin = await client.authPasskeyLoginBegin("");
+      const controller = new AbortController();
+      conditionalAbort = controller;
+      const credential = await getPasskeyAssertion(begin.publicKey, {
+        mediation: "conditional",
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      passkeyLoading.value = true;
+      error.value = "";
+      await loginWithPasskey(begin.challenge_id, credential);
+      await navigateAfterLogin();
+    } catch (e: any) {
+      if (e?.name === "AbortError" || e?.name === "NotAllowedError") return;
+    } finally {
+      passkeyLoading.value = false;
+    }
+  })();
+  conditionalPending = run;
+  await run;
+}
 const error = ref("");
 const username = ref("");
 const password = ref("");
@@ -170,6 +252,60 @@ function onTurnstileVerified(token: string) {
   captchaToken.value = String(token || "").trim();
 }
 
+async function navigateAfterLogin() {
+  if (authState.role === "admin") {
+    await router.push(authState.setupCompleted ? "/admin/board" : "/admin/setup");
+  } else if (authState.role === "power_user") {
+    if (authState.canViewBoard) {
+      await router.push("/admin/board");
+    } else if (authState.canViewNodes) {
+      await router.push("/admin/nodes");
+    } else if (authState.canReviewRequests) {
+      await router.push("/admin/requests");
+    } else {
+      await router.push("/user/balance");
+    }
+  } else {
+    await router.push("/user/balance");
+  }
+}
+
+async function doPasskeyLogin() {
+  if (!canUsePasskeyLogin.value || passkeyLoading.value) return;
+  passkeyLoading.value = true;
+  error.value = "";
+  await stopConditionalPasskey();
+  try {
+    const client = new ApiClient(settingsState.baseUrl);
+    const uname = username.value.trim();
+    let begin: PasskeyCeremonyBeginResp;
+    // 未填写用户名时优先使用预取的挑战，保证在点击手势内同步唤起密码管理器（Bitwarden 等），避免移动端超时。
+    if (!uname && prefetchedPasskey && Date.now() - prefetchedPasskey.fetchedAt < 240_000) {
+      begin = prefetchedPasskey.data;
+      prefetchedPasskey = null;
+    } else {
+      begin = await client.authPasskeyLoginBegin(uname);
+    }
+    const credential = await getPasskeyAssertion(begin.publicKey);
+    await loginWithPasskey(begin.challenge_id, credential);
+    await navigateAfterLogin();
+  } catch (e: any) {
+    if (e?.name === "NotAllowedError") {
+      const detail = String(e?.message || "").trim();
+      const base = t(
+        "未完成通行密钥验证（请确认手机端 Bitwarden 已同步最新保险库且未取消）",
+        "Passkey verification did not complete (ensure Bitwarden mobile vault is synced)",
+      );
+      error.value = detail ? `${base}: ${detail}` : base;
+    } else {
+      error.value = e?.message ?? String(e);
+    }
+    void prefetchPasskeyChallenge();
+  } finally {
+    passkeyLoading.value = false;
+  }
+}
+
 async function doLogin() {
   const captchaComplete = captchaProvider.value === "turnstile"
     ? Boolean(captchaToken.value)
@@ -182,21 +318,7 @@ async function doLogin() {
   error.value = "";
   try {
     await login(username.value.trim(), password.value, captchaId.value, Number(captchaOption.value ?? 0), totpCode.value.trim(), captchaToken.value);
-    if (authState.role === "admin") {
-      await router.push(authState.setupCompleted ? "/admin/board" : "/admin/setup");
-    } else if (authState.role === "power_user") {
-      if (authState.canViewBoard) {
-        await router.push("/admin/board");
-      } else if (authState.canViewNodes) {
-        await router.push("/admin/nodes");
-      } else if (authState.canReviewRequests) {
-        await router.push("/admin/requests");
-      } else {
-        await router.push("/user/balance");
-      }
-    } else {
-      await router.push("/user/balance");
-    }
+    await navigateAfterLogin();
   } catch (e: any) {
     error.value = e?.message ?? String(e);
     const raw = String(e?.body ?? "").trim();
@@ -224,6 +346,12 @@ watch(username, () => {
 
 onMounted(() => {
   loadCaptcha();
+  void prefetchPasskeyChallenge();
+  void startConditionalPasskey();
+});
+
+onBeforeUnmount(() => {
+  stopConditionalPasskey();
 });
 </script>
 
@@ -368,6 +496,14 @@ onMounted(() => {
   height: 48px;
   font-size: 17px;
   font-weight: 700;
+}
+.passkey-login-btn {
+  width: 100%;
+  margin-left: 0 !important;
+  margin-top: 10px;
+  height: 44px;
+  font-size: 15px;
+  font-weight: 600;
 }
 .actions {
   margin-top: 14px;

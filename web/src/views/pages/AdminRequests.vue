@@ -38,6 +38,9 @@
         <button type="button" class="mobile-seg-tab" :class="{ active: activeTab === 'profile' }" @click="activeTab = 'profile'">
           <span>资料变更</span><em>{{ profilePendingCount }}</em>
         </button>
+        <button v-if="canReviewPoints" type="button" class="mobile-seg-tab" :class="{ active: activeTab === 'points' }" @click="activeTab = 'points'">
+          <span>积分申请</span><em>{{ pointsPendingCount }}</em>
+        </button>
         <button type="button" class="mobile-seg-tab" :class="{ active: activeTab === 'conflict' }" @click="activeTab = 'conflict'">
           <span>冲突作废</span><em>{{ registrationConflictRows.length + registrationRejectedRows.length }}</em>
         </button>
@@ -530,6 +533,71 @@
       <TablePager :pager="profilePager" />
       </template>
       </template>
+
+      <template v-if="activeTab === 'points' && canReviewPoints">
+        <el-form inline class="compact-form">
+          <el-form-item label="状态">
+            <el-select v-model="pointsReqStatus" style="width: 140px" @change="reloadPointsRequests">
+              <el-option label="待审核" value="pending" />
+              <el-option label="全部" value="all" />
+              <el-option label="已通过" value="approved" />
+              <el-option label="已驳回" value="rejected" />
+            </el-select>
+          </el-form-item>
+          <el-form-item>
+            <el-button :loading="pointsReqLoading" @click="reloadPointsRequests">刷新</el-button>
+          </el-form-item>
+        </el-form>
+        <el-table :data="pointsReqPager.rows" stripe size="small" empty-text="暂无积分申请">
+          <el-table-column prop="request_id" label="ID" width="70" />
+          <el-table-column label="申请人" min-width="150">
+            <template #default="{ row }">
+              <div><strong>{{ row.username }}</strong><span v-if="row.real_name">（{{ row.real_name }}）</span></div>
+              <div v-if="row.advisor || row.student_id" style="font-size: 12px; color: #64748b">
+                {{ [row.student_id, row.advisor].filter(Boolean).join(" · ") }}
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="当前余额" width="100">
+            <template #default="{ row }">{{ row.current_general_balance != null ? Number(row.current_general_balance).toFixed(2) : "-" }}</template>
+          </el-table-column>
+          <el-table-column label="类型" width="130">
+            <template #default="{ row }">
+              {{ row.points_type === "node_exclusive" ? `节点专属(${row.node_id || "-"})` : "通用积分" }}
+            </template>
+          </el-table-column>
+          <el-table-column label="申请 / 实批" width="130">
+            <template #default="{ row }">
+              {{ Number(row.requested_amount || 0).toFixed(2) }} / {{ row.approved_amount != null ? Number(row.approved_amount).toFixed(2) : "-" }}
+            </template>
+          </el-table-column>
+          <el-table-column prop="category" label="用途" width="120" />
+          <el-table-column prop="reason" label="申请理由" min-width="200" />
+          <el-table-column label="状态" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.status === 'approved' ? 'success' : row.status === 'rejected' ? 'danger' : 'warning'">
+                {{ row.status === "approved" ? "已通过" : row.status === "rejected" ? "已驳回" : "待审核" }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="审批备注" min-width="150">
+            <template #default="{ row }">{{ row.review_note || "-" }}</template>
+          </el-table-column>
+          <el-table-column label="提交时间" width="160">
+            <template #default="{ row }">{{ formatServerDateTime(row.created_at) }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="170">
+            <template #default="{ row }">
+              <el-space v-if="row.status === 'pending'">
+                <el-button size="small" type="success" :loading="pointsActionId === row.request_id" @click="approvePointsReq(row)">通过</el-button>
+                <el-button size="small" type="danger" :loading="pointsActionId === row.request_id" @click="rejectPointsReq(row)">驳回</el-button>
+              </el-space>
+              <span v-else>{{ row.reviewed_by || "-" }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+        <TablePager :pager="pointsReqPager" />
+      </template>
     </div>
     <PlatformUserDetailDialog v-model="profileVisible" :username="selectedProfileUsername" />
   </el-card>
@@ -541,6 +609,7 @@ import { computed, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
   ApiClient,
+  type PointsRequest,
   type ProfileChangeRequest,
   type RegistrationDisposableEmailDomain,
   type RegistrationRequest,
@@ -557,7 +626,7 @@ import { formatServerDateTime } from "../../lib/time";
 import { deviceState } from "../../lib/device";
 import { useClientPager } from "../../lib/pager";
 
-type RequestsTab = "pending" | "profile" | "conflict" | "security";
+type RequestsTab = "pending" | "profile" | "points" | "conflict" | "security";
 const MOBILE_PAGE_SIZE = 15;
 const isMobile = computed(() => deviceState.isMobile);
 const activeTab = ref<RequestsTab>("pending");
@@ -618,18 +687,34 @@ const profileUsername = ref("");
 const profileVisible = ref(false);
 const selectedProfileUsername = ref("");
 
+const canReviewPoints = computed(() => authState.role === "admin" || authState.canManagePoints || authState.canPointsUsers);
+const pointsReqLoading = ref(false);
+const pointsActionId = ref<number | null>(null);
+const pointsReqStatus = ref<"pending" | "approved" | "rejected" | "all">("pending");
+const pointsReqRows = ref<PointsRequest[]>([]);
+const pointsPendingCount = ref(0);
+const pointsReqPager = useClientPager(() => pointsReqRows.value);
+
 const pendingPager = useClientPager(() => registrationPendingRows.value);
 const conflictPager = useClientPager(() => registrationConflictRows.value);
 const rejectedPager = useClientPager(() => registrationRejectedRows.value);
 const securityPager = useClientPager(() => registerSecurityEvents.value);
 const disposablePager = useClientPager(() => disposableDomains.value);
 const profilePager = useClientPager(() => profileRows.value);
-const requestTabs = computed<GlassTabItem<RequestsTab>[]>(() => [
-  { key: "pending", label: "待审核", count: registrationPendingRows.value.length },
-  { key: "profile", label: "资料变更", count: profilePendingCount.value },
-  { key: "conflict", label: "冲突作废", count: registrationConflictRows.value.length + registrationRejectedRows.value.length },
-  { key: "security", label: "安全防护" },
-]);
+const requestTabs = computed<GlassTabItem<RequestsTab>[]>(() => {
+  const tabs: GlassTabItem<RequestsTab>[] = [
+    { key: "pending", label: "待审核", count: registrationPendingRows.value.length },
+    { key: "profile", label: "资料变更", count: profilePendingCount.value },
+  ];
+  if (canReviewPoints.value) {
+    tabs.push({ key: "points", label: "积分申请", count: pointsPendingCount.value });
+  }
+  tabs.push(
+    { key: "conflict", label: "冲突作废", count: registrationConflictRows.value.length + registrationRejectedRows.value.length },
+    { key: "security", label: "安全防护" },
+  );
+  return tabs;
+});
 watch([registrationFilterField, registrationKeyword], () => {
   pendingPager.reset();
   conflictPager.reset();
@@ -1062,6 +1147,79 @@ async function rejectProfileChange(id: number) {
   }
 }
 
+async function reloadPointsRequests() {
+  if (!canReviewPoints.value) {
+    pointsReqRows.value = [];
+    pointsPendingCount.value = 0;
+    return;
+  }
+  pointsReqLoading.value = true;
+  try {
+    const c = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
+    const [resp, pendingResp] = await Promise.all([
+      c.adminPointsRequests(pointsReqStatus.value),
+      pointsReqStatus.value === "pending" ? Promise.resolve(null) : c.adminPointsRequests("pending"),
+    ]);
+    pointsReqRows.value = resp.items ?? [];
+    pointsPendingCount.value = pointsReqStatus.value === "pending"
+      ? pointsReqRows.value.length
+      : Number((pendingResp?.items ?? []).length);
+  } catch (e: any) {
+    error.value = e?.message ?? String(e);
+  } finally {
+    pointsReqLoading.value = false;
+  }
+}
+
+async function approvePointsReq(row: PointsRequest) {
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `请输入实际批准额度（申请额度：${Number(row.requested_amount || 0).toFixed(2)}，确认后将自动入账）`,
+      "通过积分申请",
+      {
+        inputValue: String(row.requested_amount),
+        confirmButtonText: "确认通过并入账",
+        cancelButtonText: "取消",
+        inputValidator: (v) => {
+          const n = Number(v);
+          return Number.isFinite(n) && n > 0 && n <= 100000 ? true : "请输入 1 ~ 100000 之间的有效额度";
+        },
+      },
+    );
+    const approvedAmount = Number(value);
+    pointsActionId.value = row.request_id;
+    const c = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
+    await c.adminApprovePointsRequest(row.request_id, { approved_amount: approvedAmount, review_note: "审批通过" });
+    ElMessage.success("积分申请已通过并入账");
+    await reloadPointsRequests();
+  } catch (e: any) {
+    if (e === "cancel" || e === "close") return;
+    ElMessage.error(e?.message ?? String(e));
+  } finally {
+    pointsActionId.value = null;
+  }
+}
+
+async function rejectPointsReq(row: PointsRequest) {
+  try {
+    const { value } = await ElMessageBox.prompt("请输入驳回理由", "驳回积分申请", {
+      confirmButtonText: "确认驳回",
+      cancelButtonText: "取消",
+      inputValidator: (v) => (String(v || "").trim() ? true : "驳回理由不能为空"),
+    });
+    pointsActionId.value = row.request_id;
+    const c = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
+    await c.adminRejectPointsRequest(row.request_id, String(value || "").trim());
+    ElMessage.success("已驳回该积分申请");
+    await reloadPointsRequests();
+  } catch (e: any) {
+    if (e === "cancel" || e === "close") return;
+    ElMessage.error(e?.message ?? String(e));
+  } finally {
+    pointsActionId.value = null;
+  }
+}
+
 async function reloadAll() {
   loading.value = true;
   error.value = "";
@@ -1072,6 +1230,7 @@ async function reloadAll() {
       reloadRegisterSecurityEvents(),
       reloadDisposableDomains(),
       reloadProfileChanges(),
+      reloadPointsRequests(),
     ]);
   } catch (e: any) {
     error.value = e?.message ?? String(e);

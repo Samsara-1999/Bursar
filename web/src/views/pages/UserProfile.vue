@@ -24,17 +24,17 @@
 
       <el-form label-position="top">
         <el-row :gutter="12">
-          <el-col :span="12"><el-form-item label="邮箱 *" required><el-input v-model="form.email" /></el-form-item></el-col>
-          <el-col :span="12"><el-form-item label="用户名 *" required><el-input v-model="form.username" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="邮箱" required><el-input v-model="form.email" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="用户名" required><el-input v-model="form.username" /></el-form-item></el-col>
         </el-row>
         <el-row :gutter="12">
-          <el-col :span="12"><el-form-item label="真实姓名 *" required><el-input v-model="form.real_name" /></el-form-item></el-col>
-          <el-col :span="12"><el-form-item label="学号 *" required><el-input v-model="form.student_id" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="真实姓名" required><el-input v-model="form.real_name" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="学号" required><el-input v-model="form.student_id" /></el-form-item></el-col>
         </el-row>
         <el-row :gutter="12">
-          <el-col :span="12"><el-form-item label="导师 *" required><el-input v-model="form.advisor" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="导师" required><el-input v-model="form.advisor" /></el-form-item></el-col>
           <el-col :span="12">
-            <el-form-item label="预计毕业年月 *" required>
+            <el-form-item label="预计毕业年月" required>
               <el-date-picker
                 v-model="graduationYm"
                 type="month"
@@ -46,7 +46,7 @@
             </el-form-item>
           </el-col>
         </el-row>
-        <el-form-item label="电话 *" required><el-input v-model="form.phone" /></el-form-item>
+        <el-form-item label="电话" required><el-input v-model="form.phone" /></el-form-item>
         <el-form-item label="变更备注">
           <el-input v-model="form.change_reason" type="textarea" :rows="3" placeholder="请说明变更原因，供管理员审核" />
         </el-form-item>
@@ -56,6 +56,7 @@
       </el-form>
 
       <TwoFactorSettingsCard />
+      <PasskeySettingsCard />
 
       <el-divider class="user-fun-divider" />
       <h3 class="record-title">关键信息变更申请记录</h3>
@@ -85,6 +86,7 @@ import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
 import { formatServerDateTime, getServerCurrentYear } from "../../lib/time";
 import TwoFactorSettingsCard from "../../components/TwoFactorSettingsCard.vue";
+import PasskeySettingsCard from "../../components/PasskeySettingsCard.vue";
 import InfoTip from "../../components/InfoTip.vue";
 
 function toYYYYMM(year: number, month: number): string {

@@ -8,6 +8,9 @@ export type AuthState = {
   username: string;
   role: string;
   twoFactorEnabled: boolean;
+  passkeyAllowed: boolean;
+  passkeyCount: number;
+  passkeyAllowAllUsers: boolean;
   canViewBoard: boolean;
   canViewNodes: boolean;
   canManageNodes: boolean;
@@ -37,6 +40,9 @@ export const authState = reactive<AuthState>({
   username: "",
   role: "",
   twoFactorEnabled: false,
+  passkeyAllowed: false,
+  passkeyCount: 0,
+  passkeyAllowAllUsers: false,
   canViewBoard: false,
   canViewNodes: false,
   canManageNodes: false,
@@ -68,6 +74,9 @@ export async function refreshAuth(): Promise<void> {
   authState.username = me.username ?? "";
   authState.role = me.role ?? "";
   authState.twoFactorEnabled = !!me.two_factor_enabled;
+  authState.passkeyAllowed = !!me.passkey_allowed;
+  authState.passkeyCount = Number(me.passkey_count || 0);
+  authState.passkeyAllowAllUsers = !!me.passkey_allow_all_users;
   authState.canViewBoard = !!me.can_view_board;
   authState.canViewNodes = !!me.can_view_nodes;
   authState.canManageNodes = !!me.can_manage_nodes;
@@ -98,6 +107,12 @@ export async function refreshAuth(): Promise<void> {
 export async function login(username: string, password: string, captchaID: string, captchaOption: number, totpCode = "", captchaToken = ""): Promise<void> {
   const client = new ApiClient(settingsState.baseUrl);
   await client.authLogin(username, password, captchaID, captchaOption, totpCode, captchaToken);
+  await refreshAuth();
+}
+
+export async function loginWithPasskey(challengeId: string, credential: Record<string, any>): Promise<void> {
+  const client = new ApiClient(settingsState.baseUrl);
+  await client.authPasskeyLoginFinish(challengeId, credential);
   await refreshAuth();
 }
 

@@ -3,46 +3,51 @@
     <el-card class="user-fun-card balance-card">
       <template #header>
         <div class="row">
-          <div>
+          <div class="title-group">
             <h2 class="user-fun-head-title">
               <el-badge :is-dot="pointsUnreadCount > 0" type="danger">
                 <span>我的积分</span>
               </el-badge>
             </h2>
+            <el-tag v-if="resp" :type="tagType(resp.status)" effect="light" size="small">
+              {{ statusLabel(resp.status) }}
+            </el-tag>
+            <InfoTip
+              v-if="resp && statusReason"
+              :content="statusReason"
+              :tone="resp.status === 'normal' ? 'info' : 'warning'"
+            />
           </div>
           <el-space>
+            <el-button size="small" type="success" plain @click="openPointsRequestDialog">申请积分</el-button>
+            <el-button size="small" plain @click="toggleOnboardingGuide">
+              {{ showOnboardingGuide ? "收起引导" : "新手引导" }}
+            </el-button>
             <el-button :loading="loading" type="primary" @click="query">刷新</el-button>
           </el-space>
         </div>
       </template>
 
-      <el-alert v-if="error" :title="error" type="error" show-icon />
-      <el-alert
-        v-if="authState.authenticated && !authState.twoFactorEnabled"
-        title="建议开启双重验证，提升账号安全性。"
-        type="warning"
-        show-icon
-        :closable="false"
-        style="margin-bottom: 12px"
-      />
-      <div v-if="authState.authenticated && !authState.twoFactorEnabled" style="margin-bottom: 12px">
-        <el-button type="warning" plain @click="goProfile">前往个人资料开启 2FA</el-button>
+      <el-alert v-if="error" :title="error" type="error" show-icon class="mb" />
+
+      <div v-if="showTwoFactorPrompt" class="twofa-banner mb">
+        <div class="twofa-banner-main">
+          <span class="twofa-banner-text">建议开启双重验证（2FA），提升账号安全性。</span>
+          <InfoTip content="开启后登录时需额外输入 6 位动态验证码，可有效防止密码泄露导致的风险。此提醒关闭后不再重复弹出。" tone="warning" />
+        </div>
+        <div class="twofa-banner-actions">
+          <el-button size="small" type="warning" plain @click="goProfile">前往开启</el-button>
+          <el-button size="small" text @click="dismissTwoFactorPrompt">不再提醒</el-button>
+        </div>
       </div>
-      <el-alert
-        v-if="resp"
-        :title="`当前状态：${statusLabel(resp.status)}${statusReason ? `；${statusReason}` : ''}`"
-        :type="statusAlertType(resp.status)"
-        show-icon
-        :closable="false"
-        style="margin-bottom: 12px"
-      />
+
       <el-alert
         v-if="resp && resp.status === 'warning'"
         :title="`积分已进入预警区：当前可用积分 ${fmt2(usableBalance)}，预警阈值 ${fmt2(resp.warning_threshold_points ?? 0)}。请尽快充值，避免触发限速。`"
         type="warning"
         show-icon
         :closable="false"
-        style="margin-bottom: 12px"
+        class="mb"
       />
       <el-alert
         v-if="resp && resp.status === 'limited'"
@@ -50,7 +55,7 @@
         type="error"
         show-icon
         :closable="false"
-        style="margin-bottom: 12px"
+        class="mb"
       />
       <el-alert
         v-if="resp && resp.status === 'blocked'"
@@ -66,16 +71,115 @@
         type="error"
         show-icon
         :closable="false"
-        style="margin-bottom: 12px"
+        class="mb"
       />
-      <el-alert
-        v-if="resp && accountCount === 0"
-        title="请尽快填写你已有的计算节点账号映射！当前未填写会导致系统无法准确识别你的节点使用。"
-        type="error"
-        show-icon
-        :closable="false"
-        style="margin-bottom: 12px; border: 2px solid #dc2626"
-      />
+
+      <div v-if="showOnboardingGuide" class="onboarding-card mb">
+        <div class="onboarding-head">
+          <div class="onboarding-title">
+            <strong>新手使用引导</strong>
+            <InfoTip
+              :items="[
+                '首次使用建议按顺序完成节点账号绑定或申请，确保算力计费与权限正常识别。',
+                '点击右上角“公告”图标可随时查看最新公告和用户准则。',
+                '收起后可随时点击本页右上角“新手引导”重新打开。',
+              ]"
+            />
+          </div>
+          <el-button size="small" text @click="dismissOnboardingGuide">我已了解</el-button>
+        </div>
+        <div class="onboarding-steps">
+          <div class="onboarding-step">
+            <div class="step-index">1</div>
+            <div class="step-content">
+              <div class="step-title">
+                <span>查看公告与用户准则</span>
+                <InfoTip content="了解平台计费规则、存储规范与最新维护通知，入口统一位于页面右上角“公告”。" />
+              </div>
+              <div class="step-actions">
+                <el-button size="small" plain @click="openNoticeDrawer('announcements')">打开公告</el-button>
+                <el-button size="small" text @click="openNoticeDrawer('guideline')">用户准则</el-button>
+              </div>
+            </div>
+          </div>
+          <div class="onboarding-step" :class="{ 'is-done': accountCount > 0 }">
+            <div class="step-index">{{ accountCount > 0 ? "✓" : "2" }}</div>
+            <div class="step-content">
+              <div class="step-title">
+                <span>{{ accountCount > 0 ? `已关联 ${accountCount} 个节点账号` : "关联计算节点账号" }}</span>
+                <InfoTip
+                  :items="[
+                    '已有可 SSH 登录的节点账号：前往“节点账号”使用“绑定已有节点账号”完成验证。',
+                    '从未分配过节点账号：前往“节点账号”切换到“新生申请节点账号”提交申请。',
+                  ]"
+                />
+              </div>
+              <div class="step-actions">
+                <el-button size="small" type="primary" plain @click="goAccounts('existing')">
+                  {{ accountCount > 0 ? "管理节点账号" : "去绑定已有账号" }}
+                </el-button>
+                <el-button v-if="accountCount === 0" size="small" text @click="goAccounts('open')">新生申请</el-button>
+              </div>
+            </div>
+          </div>
+          <div class="onboarding-step">
+            <div class="step-index">3</div>
+            <div class="step-content">
+              <div class="step-title">
+                <span>查看用量与安全设置</span>
+                <InfoTip content="可在“我的用量”按节点和日期查看 GPU/CPU 消耗，在“个人资料”中完善信息或开启 2FA。" />
+              </div>
+              <div class="step-actions">
+                <el-button size="small" plain @click="goNodes">我的节点</el-button>
+                <el-button size="small" plain @click="goUsage">我的用量</el-button>
+                <el-button size="small" text @click="goProfile">个人资料</el-button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div v-else-if="resp && accountCount === 0" class="unmapped-banner mb">
+        <div class="unmapped-banner-main">
+          <span>尚未关联计算节点账号，系统暂时无法准确识别你的节点使用。</span>
+          <InfoTip content="已有节点账号可直接发起验证绑定；从未分配过节点账号请提交新生申请。" tone="warning" />
+        </div>
+        <div class="unmapped-banner-actions">
+          <el-button size="small" type="danger" plain @click="goAccounts('existing')">去绑定 / 申请</el-button>
+        </div>
+      </div>
+
+      <div v-if="resp && !isMobile" class="balance-summary-grid mb">
+        <div class="summary-tile summary-tile-primary">
+          <div class="summary-label">
+            <span>总可用积分</span>
+            <InfoTip content="总可用积分 = 通用积分 + 结转积分 + 充值积分 + 节点专属积分。" />
+          </div>
+          <div class="summary-value">{{ fmt2(resp.total_balance ?? (usableBalance + (resp.exclusive_balance ?? 0))) }}</div>
+        </div>
+        <div class="summary-tile">
+          <div class="summary-label"><span>通用积分</span></div>
+          <div class="summary-value">{{ fmt2(resp.general_balance ?? resp.balance) }}</div>
+        </div>
+        <div class="summary-tile">
+          <div class="summary-label"><span>结转积分</span></div>
+          <div class="summary-value">{{ fmt2(resp.carryover_balance ?? 0) }}</div>
+        </div>
+        <div class="summary-tile">
+          <div class="summary-label">
+            <span>充值积分</span>
+            <InfoTip content="充值积分不过期，优先用于抵扣欠费或在通用/结转积分用完后消耗。" />
+          </div>
+          <div class="summary-value">{{ fmt2(resp.topup_balance ?? 0) }}</div>
+        </div>
+        <div class="summary-tile">
+          <div class="summary-label">
+            <span>专属积分</span>
+            <InfoTip content="仅在指定节点消费时抵扣，不参与通用预警阈值计算。" />
+          </div>
+          <div class="summary-value">{{ fmt2(resp.exclusive_balance ?? 0) }}</div>
+        </div>
+      </div>
       <div v-if="isMobile && resp" class="mobile-balance-hero">
         <div class="mobile-balance-top">
           <div>
@@ -187,15 +291,98 @@
           </el-table-column>
         </el-table>
       </el-card>
+      <el-card v-if="pointsRequests.length > 0" style="margin-top: 12px">
+        <template #header>
+          <div class="row">
+            <div class="title-group">
+              <b>我的积分申请</b>
+              <InfoTip content="提交后由管理员或授权高级用户审核，审批通过后将自动入账。" />
+            </div>
+            <el-button size="small" type="primary" plain :disabled="hasPendingPointsRequest" @click="openPointsRequestDialog">
+              {{ hasPendingPointsRequest ? "有待审核申请" : "发起申请" }}
+            </el-button>
+          </div>
+        </template>
+        <el-table :data="pointsRequests" stripe size="small">
+          <el-table-column prop="request_id" label="ID" width="70" />
+          <el-table-column label="类型" width="130">
+            <template #default="{ row }">
+              {{ row.points_type === "node_exclusive" ? `节点专属(${row.node_id || "-"})` : "通用积分" }}
+            </template>
+          </el-table-column>
+          <el-table-column label="申请额度" width="110">
+            <template #default="{ row }">{{ fmt2(row.requested_amount) }}</template>
+          </el-table-column>
+          <el-table-column label="实批额度" width="110">
+            <template #default="{ row }">{{ row.approved_amount != null ? fmt2(row.approved_amount) : "-" }}</template>
+          </el-table-column>
+          <el-table-column prop="category" label="用途" width="120" />
+          <el-table-column prop="reason" label="申请理由" min-width="180" />
+          <el-table-column label="状态" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="pointsReqTag(row.status)">{{ pointsReqLabel(row.status) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="审批备注" min-width="160">
+            <template #default="{ row }">{{ row.review_note || "-" }}</template>
+          </el-table-column>
+          <el-table-column label="提交时间" width="160">
+            <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
+          </el-table-column>
+        </el-table>
+      </el-card>
     </el-card>
+
+    <el-dialog v-model="pointsReqDialogVisible" title="申请积分" width="500px">
+      <el-form label-position="top">
+        <el-form-item label="积分类型" required>
+          <el-radio-group v-model="pointsReqForm.pointsType">
+            <el-radio-button value="general">通用积分</el-radio-button>
+            <el-radio-button value="node_exclusive" :disabled="mappedNodeIds.length === 0">节点专属积分</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="pointsReqForm.pointsType === 'node_exclusive'" label="目标节点" required>
+          <el-select v-model="pointsReqForm.nodeId" placeholder="请选择已绑定节点" style="width: 100%">
+            <el-option v-for="nid in mappedNodeIds" :key="nid" :label="nid" :value="nid" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="申请额度" required>
+          <el-input-number v-model="pointsReqForm.requestedAmount" :min="1" :max="100000" :step="50" style="width: 200px" />
+        </el-form-item>
+        <el-form-item label="用途分类" required>
+          <el-select v-model="pointsReqForm.category" style="width: 100%">
+            <el-option label="论文投稿冲刺" value="论文投稿冲刺" />
+            <el-option label="课题组项目" value="课题组项目" />
+            <el-option label="课程实验" value="课程实验" />
+            <el-option label="其他" value="其他" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="申请理由" required>
+          <el-input
+            v-model="pointsReqForm.reason"
+            type="textarea"
+            :rows="3"
+            maxlength="400"
+            show-word-limit
+            placeholder="请简述实验任务、预计耗时或所需算力说明"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="pointsReqDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="pointsReqSubmitting" @click="submitPointsRequest">提交申请</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, reactive, ref } from "vue";
+import { ElMessage } from "element-plus";
 import TablePager from "../../components/TablePager.vue";
+import InfoTip from "../../components/InfoTip.vue";
 import { useClientPager } from "../../lib/pager";
-import { ApiClient, type BalanceResp, type PointsOperationRecord } from "../../lib/api";
+import { ApiClient, type BalanceResp, type PointsOperationRecord, type PointsRequest } from "../../lib/api";
 import { settingsState } from "../../lib/settingsStore";
 import { useRouter } from "vue-router";
 import { authState } from "../../lib/authStore";
@@ -208,12 +395,156 @@ const loading = ref(false);
 const error = ref("");
 const resp = ref<BalanceResp | null>(null);
 const accountCount = ref(0);
+const mappedNodeIds = ref<string[]>([]);
+const pointsRequests = ref<PointsRequest[]>([]);
+const pointsReqDialogVisible = ref(false);
+const pointsReqSubmitting = ref(false);
+const pointsReqForm = reactive({
+  pointsType: "general" as "general" | "node_exclusive",
+  nodeId: "",
+  requestedAmount: 200,
+  category: "课题组项目",
+  reason: "",
+});
+const hasPendingPointsRequest = computed(() => pointsRequests.value.some((r) => r.status === "pending"));
 const pointsRecords = ref<PointsOperationRecord[]>([]);
 const recordsPager = useClientPager(() => pointsRecords.value, { size: 10 });
 const pointsUnreadCount = ref(0);
 const pointsUnreadAmount = ref(0);
 const pointsLatestRechargeID = ref(0);
 const router = useRouter();
+
+function twoFactorDismissKey(): string {
+  const u = String(authState.username || "").trim().toLowerCase() || "anonymous";
+  return `gpuops_2fa_prompt_dismissed_${u}`;
+}
+
+function onboardingDismissKey(): string {
+  const u = String(authState.username || "").trim().toLowerCase() || "anonymous";
+  return `gpuops_onboarding_dismissed_${u}`;
+}
+
+function loadFlag(key: string): boolean {
+  try {
+    return String(localStorage.getItem(key) || "").trim() === "1";
+  } catch {
+    return false;
+  }
+}
+
+const twoFactorDismissed = ref(loadFlag(twoFactorDismissKey()));
+const onboardingDismissed = ref(loadFlag(onboardingDismissKey()));
+const onboardingManualOpen = ref(false);
+
+const showTwoFactorPrompt = computed(() => {
+  if (!authState.authenticated) return false;
+  if (authState.twoFactorEnabled) return false;
+  if ((authState as any).passkeyCount > 0) return false;
+  return !twoFactorDismissed.value;
+});
+
+const showOnboardingGuide = computed(() => {
+  if (onboardingManualOpen.value) return true;
+  if (onboardingDismissed.value) return false;
+  return resp.value !== null && accountCount.value === 0;
+});
+
+function dismissTwoFactorPrompt() {
+  twoFactorDismissed.value = true;
+  try {
+    localStorage.setItem(twoFactorDismissKey(), "1");
+  } catch {
+    // ignore
+  }
+}
+
+function dismissOnboardingGuide() {
+  onboardingDismissed.value = true;
+  onboardingManualOpen.value = false;
+  try {
+    localStorage.setItem(onboardingDismissKey(), "1");
+  } catch {
+    // ignore
+  }
+}
+
+function toggleOnboardingGuide() {
+  if (showOnboardingGuide.value) {
+    dismissOnboardingGuide();
+  } else {
+    onboardingManualOpen.value = true;
+  }
+}
+
+function openNoticeDrawer(tab: "announcements" | "guideline") {
+  window.dispatchEvent(new CustomEvent("gpuops-open-notice-drawer", { detail: { tab } }));
+}
+
+function goAccounts(tab?: "existing" | "open") {
+  router.push(tab ? { path: "/user/accounts", query: { tab } } : "/user/accounts");
+}
+
+function goUsage() {
+  router.push("/user/usage");
+}
+
+function goNodes() {
+  router.push("/user/nodes");
+}
+
+function pointsReqTag(status: string) {
+  if (status === "approved") return "success";
+  if (status === "rejected") return "danger";
+  return "warning";
+}
+
+function pointsReqLabel(status: string): string {
+  if (status === "approved") return "已通过";
+  if (status === "rejected") return "已驳回";
+  return "待审核";
+}
+
+function openPointsRequestDialog() {
+  if (hasPendingPointsRequest.value) {
+    ElMessage.warning("你当前已有待审核的积分申请，请等待处理后再提交");
+    return;
+  }
+  pointsReqForm.pointsType = "general";
+  pointsReqForm.nodeId = mappedNodeIds.value[0] || "";
+  pointsReqForm.requestedAmount = 200;
+  pointsReqForm.category = "课题组项目";
+  pointsReqForm.reason = "";
+  pointsReqDialogVisible.value = true;
+}
+
+async function submitPointsRequest() {
+  if (pointsReqForm.pointsType === "node_exclusive" && !pointsReqForm.nodeId) {
+    ElMessage.warning("请选择目标节点");
+    return;
+  }
+  if (!pointsReqForm.reason.trim()) {
+    ElMessage.warning("请填写申请理由");
+    return;
+  }
+  pointsReqSubmitting.value = true;
+  try {
+    const client = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
+    await client.userCreatePointsRequest({
+      points_type: pointsReqForm.pointsType,
+      node_id: pointsReqForm.pointsType === "node_exclusive" ? pointsReqForm.nodeId : "",
+      requested_amount: Number(pointsReqForm.requestedAmount || 0),
+      category: pointsReqForm.category,
+      reason: pointsReqForm.reason.trim(),
+    });
+    pointsReqDialogVisible.value = false;
+    ElMessage.success("积分申请已提交，等待管理员审核");
+    await query();
+  } catch (e: any) {
+    ElMessage.error(e?.message ?? String(e));
+  } finally {
+    pointsReqSubmitting.value = false;
+  }
+}
 
 function fmt2(v: number): string {
   return Number(v || 0).toFixed(2);
@@ -344,14 +675,18 @@ async function query() {
   try {
     const client = new ApiClient(settingsState.baseUrl);
     const seenID = loadSeenRechargeID();
-    const [balanceResp, ac, pointResp] = await Promise.all([
+    const [balanceResp, ac, pointResp, reqResp] = await Promise.all([
       client.userMyBalance(),
       client.userAccounts(),
       client.userMyPointsIncrements({ sinceId: seenID, limit: 200 }),
+      client.userPointsRequests().catch(() => ({ items: [] as PointsRequest[] })),
     ]);
     resp.value = balanceResp;
-    accountCount.value = (ac.accounts ?? []).length;
+    const acRows = ac.accounts ?? [];
+    accountCount.value = acRows.length;
+    mappedNodeIds.value = Array.from(new Set(acRows.map((x) => String(x.node_id || "").trim()).filter(Boolean)));
     pointsRecords.value = pointResp.records ?? [];
+    pointsRequests.value = reqResp.items ?? [];
     pointsUnreadCount.value = Number(pointResp.unread_count || 0);
     pointsUnreadAmount.value = Number(pointResp.unread_amount || 0);
     pointsLatestRechargeID.value = Number(pointResp.latest_recharge_id || 0);
@@ -374,9 +709,150 @@ query();
   min-height: 420px;
 }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.title-group { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mb { margin-bottom: 12px; }
 .empty-tip { color: #64748b; font-size: 13px; }
 .delta-plus { color: #15803d; font-weight: 700; }
 .delta-minus { color: #b91c1c; font-weight: 700; }
+.twofa-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid #fde68a;
+  border-radius: 10px;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 13.5px;
+}
+.twofa-banner-main,
+.twofa-banner-actions,
+.unmapped-banner-main,
+.unmapped-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.unmapped-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid #fecaca;
+  border-radius: 10px;
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 13.5px;
+}
+.onboarding-card {
+  padding: 14px 16px;
+  border: 1px solid #dbeafe;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #f8fbff 0%, #f1f7ff 100%);
+}
+.onboarding-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.onboarding-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 14.5px;
+  color: #0f172a;
+}
+.onboarding-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.onboarding-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #ffffff;
+}
+.onboarding-step.is-done {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+}
+.step-index {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #1d4ed8;
+  background: #dbeafe;
+}
+.onboarding-step.is-done .step-index {
+  color: #15803d;
+  background: #dcfce7;
+}
+.step-content {
+  min-width: 0;
+  flex: 1;
+}
+.step-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #0f172a;
+  margin-bottom: 8px;
+}
+.step-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.balance-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.summary-tile {
+  padding: 12px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+.summary-tile-primary {
+  border-color: #bfdbfe;
+  background: linear-gradient(135deg, #eff6ff 0%, #f8fafc 100%);
+}
+.summary-label {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 12.5px;
+  color: #64748b;
+}
+.summary-value {
+  margin-top: 6px;
+  font-size: 20px;
+  font-weight: 700;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+.summary-tile-primary .summary-value {
+  color: #1d4ed8;
+}
 .mobile-balance-hero {
   margin-bottom: 12px;
   padding: 14px;
@@ -459,8 +935,16 @@ query();
   line-height: 1.4;
 }
 @media (max-width: 900px) {
-  .row {
+  .row,
+  .twofa-banner,
+  .unmapped-banner {
     flex-wrap: wrap;
+  }
+  .onboarding-steps {
+    grid-template-columns: 1fr;
+  }
+  .balance-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

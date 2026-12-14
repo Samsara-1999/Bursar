@@ -83,14 +83,14 @@
           </el-sub-menu>
           <el-sub-menu index="grp-user">
             <template #title><el-icon><WalletFilled /></el-icon><span>{{ t("我的中心", "My Center") }}</span></template>
-            <el-menu-item index="/user/notices">
-              <el-badge :is-dot="userNoticeHasNew">
-                <span>{{ t("公告与用户准则", "Notices & Guidelines") }}</span>
-              </el-badge>
-            </el-menu-item>
             <el-menu-item index="/user/balance">
               <el-badge :is-dot="userPointsUnreadCount > 0" type="danger">
                 <span>{{ t("我的积分", "My Points") }}</span>
+              </el-badge>
+            </el-menu-item>
+            <el-menu-item index="/user/nodes">
+              <el-badge :value="userGPURequestPendingCount" :hidden="userGPURequestPendingCount === 0" type="danger">
+                <span>{{ t("我的节点", "My Nodes") }}</span>
               </el-badge>
             </el-menu-item>
             <el-menu-item index="/user/usage">{{ t("我的用量", "My Usage") }}</el-menu-item>
@@ -104,14 +104,14 @@
         <template v-else>
           <el-sub-menu index="grp-user">
             <template #title><el-icon><WalletFilled /></el-icon><span>{{ t("我的中心", "My Center") }}</span></template>
-            <el-menu-item index="/user/notices">
-              <el-badge :is-dot="userNoticeHasNew">
-                <span>{{ t("公告与用户准则", "Notices & Guidelines") }}</span>
-              </el-badge>
-            </el-menu-item>
             <el-menu-item index="/user/balance">
               <el-badge :is-dot="userPointsUnreadCount > 0" type="danger">
                 <span>{{ t("我的积分", "My Points") }}</span>
+              </el-badge>
+            </el-menu-item>
+            <el-menu-item index="/user/nodes">
+              <el-badge :value="userGPURequestPendingCount" :hidden="userGPURequestPendingCount === 0" type="danger">
+                <span>{{ t("我的节点", "My Nodes") }}</span>
               </el-badge>
             </el-menu-item>
             <el-menu-item index="/user/usage">{{ t("我的用量", "My Usage") }}</el-menu-item>
@@ -159,6 +159,16 @@
             <div class="mobile-page-title">{{ currentPageTitle }}</div>
           </div>
           <div class="mobile-bar-right">
+            <button
+              type="button"
+              class="mobile-icon-btn"
+              :aria-label="t('公告与用户准则', 'Notices & Guidelines')"
+              @click="openNoticeDrawer('announcements')"
+            >
+              <el-badge :is-dot="userNoticeHasNew" type="danger">
+                <el-icon :size="18"><Bell /></el-icon>
+              </el-badge>
+            </button>
             <button
               type="button"
               class="mobile-icon-btn"
@@ -233,6 +243,17 @@
             </el-autocomplete>
           </div>
           <div class="header-right">
+            <button
+              type="button"
+              class="notice-trigger"
+              :aria-label="t('公告与用户准则', 'Notices & Guidelines')"
+              @click="openNoticeDrawer('announcements')"
+            >
+              <el-badge :is-dot="userNoticeHasNew" type="danger" class="notice-badge">
+                <el-icon :size="16"><Bell /></el-icon>
+              </el-badge>
+              <span>{{ t("公告", "Notices") }}</span>
+            </button>
             <el-button text @click="toggleUiLanguage">{{ uiLocaleState.language === "en" ? "中" : "EN" }}</el-button>
             <el-dropdown trigger="click" @command="onUserCommand">
               <button type="button" class="user-menu-trigger">
@@ -320,6 +341,7 @@
           <span class="mobile-tab-label">{{ tab.label }}</span>
         </button>
       </nav>
+      <NoticeDrawer v-model="noticeDrawerOpen" :initial-tab="noticeDrawerTab" />
     </el-container>
   </el-container>
 </template>
@@ -334,6 +356,7 @@ import { ApiClient } from "../lib/api";
 import { toServerEpochMs } from "../lib/time";
 import { pickText, toggleUiLanguage, uiLocaleState } from "../lib/uiLocale";
 import { deviceState } from "../lib/device";
+import NoticeDrawer from "../components/NoticeDrawer.vue";
 import {
   ArrowDown,
   Bell,
@@ -379,9 +402,13 @@ const showApiBaseWarning = computed(() => {
   return !!saved && saved !== origin;
 });
 const showControllerConfig = ref(false);
+const noticeDrawerOpen = ref(false);
+const noticeDrawerTab = ref<"announcements" | "guideline">("announcements");
+let lastAutoOpenedAnnouncementTs = "";
 const userNoticeHasNew = ref(false);
 const userPointsUnreadCount = ref(0);
 const userAccountProvisionHasNew = ref(false);
+const userGPURequestPendingCount = ref(0);
 const isMobile = computed(() => deviceState.isMobile);
 const mobileMenuOpen = ref(false);
 const mobileSearchOpen = ref(false);
@@ -468,14 +495,14 @@ const mobileBottomTabs = computed<MobileBottomTab[]>(() => {
     if (authState.canViewNodes && tabs.length < 3) tabs.push({ key: "nodes", label: t("节点", "Nodes"), path: "/admin/nodes", icon: Monitor });
     if (tabs.length < 4) tabs.push({ key: "balance", label: t("积分", "My Points"), path: "/user/balance", icon: WalletFilled, dot: userPointsUnreadCount.value > 0 });
     if (tabs.length < 4) tabs.push({ key: "accounts", label: t("账号", "Accounts"), path: "/user/accounts", icon: UserFilled, dot: userAccountProvisionHasNew.value });
-    tabs.push({ key: "more", label: t("更多", "More"), icon: Menu, dot: userNoticeHasNew.value });
+    tabs.push({ key: "more", label: t("更多", "More"), icon: Menu });
     return tabs.slice(0, 5);
   }
   return [
     { key: "balance", label: t("积分", "Points"), path: "/user/balance", icon: WalletFilled, dot: userPointsUnreadCount.value > 0 },
+    { key: "nodes", label: t("节点", "Nodes"), path: "/user/nodes", icon: Monitor, badge: userGPURequestPendingCount.value },
     { key: "usage", label: t("用量", "Usage"), path: "/user/usage", icon: DataLine },
     { key: "accounts", label: t("账号", "Accounts"), path: "/user/accounts", icon: UserFilled, dot: userAccountProvisionHasNew.value },
-    { key: "notices", label: t("公告", "Notices"), path: "/user/notices", icon: Bell, dot: userNoticeHasNew.value },
   ];
 });
 
@@ -526,7 +553,8 @@ function searchEntry(title: string, group: string, path: string, description: st
 }
 
 const userSearchEntries = computed<FeatureSearchEntry[]>(() => [
-  searchEntry(t("我的积分", "My Points"), t("我的中心", "My Center"), "/user/balance", t("查看通用、结转、专属积分和变动记录", "Review general, carryover, and exclusive points and transaction history"), "积分余额 充值 结转 专属 jf points balance"),
+  searchEntry(t("我的积分", "My Points"), t("我的中心", "My Center"), "/user/balance", t("查看通用、结转、专属积分、申请积分和变动记录", "Review points balances, request points, and view transaction history"), "积分余额 充值 结转 专属 申请积分 jf points balance"),
+  searchEntry(t("我的节点", "My Nodes"), t("我的中心", "My Center"), "/user/nodes", t("查看已绑定节点的 GPU 实时状态、发布用卡声明与同节点约卡", "View live GPU status on your bound nodes, post usage notices, and coordinate with peers"), "节点 gpu 显卡 空闲 占卡 约卡 nodes"),
   searchEntry(t("我的用量", "My Usage"), t("我的中心", "My Center"), "/user/usage", t("查询个人 CPU、GPU 使用与积分消耗", "Review your CPU/GPU usage and points consumed"), "使用记录 进程 cpu gpu yl usage"),
   searchEntry(t("节点账号", "Node Accounts"), t("我的中心", "My Center"), "/user/accounts", t("查看节点账号、申请开通和解密密钥", "Review node accounts, request provisioning, and decrypt SSH keys"), "ssh 开通 密钥 解密 账号 jd key"),
   searchEntry(t("公告与用户准则", "Notices & Guidelines"), t("我的中心", "My Center"), "/user/notices", t("查看平台公告、维护信息和使用规范", "Read platform notices, maintenance updates, and usage guidelines"), "通知 公告 准则 notice guideline"),
@@ -688,9 +716,25 @@ const mobileSearchResults = computed<FeatureSearchEntry[]>(() => {
     .map((row) => row.item);
 });
 
+function openNoticeDrawer(tab: "announcements" | "guideline" = "announcements") {
+  noticeDrawerTab.value = tab;
+  noticeDrawerOpen.value = true;
+}
+
+function onOpenNoticeDrawerEvent(event: Event) {
+  const detail = (event as CustomEvent)?.detail;
+  const tab = detail?.tab === "guideline" ? "guideline" : "announcements";
+  openNoticeDrawer(tab);
+}
+
 async function openSearchEntry(item: FeatureSearchEntry) {
   featureSearchText.value = "";
   mobileSearchOpen.value = false;
+  if (item.path === "/user/notices") {
+    openNoticeDrawer("announcements");
+    if (isMobile.value) mobileMenuOpen.value = false;
+    return;
+  }
   if (route.path !== item.path) await router.push(item.path);
   if (isMobile.value) mobileMenuOpen.value = false;
 }
@@ -767,7 +811,7 @@ function clearUserAccountProvisionTimer() {
 function canLoadReviewTodo(): boolean {
   if (!authState.authenticated) return false;
   if (authState.role === "admin") return true;
-  return authState.role === "power_user" && !!authState.canReviewRequests;
+  return authState.role === "power_user" && !!(authState.canReviewRequests || authState.canManagePoints || authState.canPointsUsers);
 }
 
 function canLoadAccountOpenTodo(): boolean {
@@ -775,7 +819,7 @@ function canLoadAccountOpenTodo(): boolean {
 }
 
 function canLoadUserNotice(): boolean {
-  return !!authState.authenticated && (authState.role === "user" || authState.role === "power_user");
+  return !!authState.authenticated;
 }
 
 function canLoadUserPoints(): boolean {
@@ -814,7 +858,7 @@ async function loadReviewTodoCount() {
     const client = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
     try {
       const summary = await client.adminNavigationSummary();
-      reviewTodoCount.value = Math.max(0, Number(summary.review_pending || 0));
+      reviewTodoCount.value = Math.max(0, Number(summary.review_pending || 0)) + Math.max(0, Number(summary.points_request_pending || 0));
       accountOpenTodoCount.value = canLoadAccountOpenTodo() ? Math.max(0, Number(summary.open_pending || 0)) : 0;
       accountUnbindTodoCount.value = canLoadAccountOpenTodo() ? Math.max(0, Number(summary.unbind_pending || 0)) : 0;
       return;
@@ -871,17 +915,26 @@ async function loadUserNoticeState() {
       return;
     }
     const seen = String(localStorage.getItem(userAnnouncementSeenKey()) || "").trim();
+    let hasNew = false;
     if (!seen) {
-      userNoticeHasNew.value = true;
-      return;
+      hasNew = true;
+    } else {
+      const latestTs = toServerEpochMs(latest);
+      const seenTs = toServerEpochMs(seen);
+      hasNew = Number.isNaN(latestTs) || Number.isNaN(seenTs) ? latest !== seen : latestTs > seenTs;
     }
-    const latestTs = toServerEpochMs(latest);
-    const seenTs = toServerEpochMs(seen);
-    if (Number.isNaN(latestTs) || Number.isNaN(seenTs)) {
-      userNoticeHasNew.value = latest !== seen;
-      return;
+    userNoticeHasNew.value = hasNew;
+    if (
+      hasNew &&
+      latest !== lastAutoOpenedAnnouncementTs &&
+      !noticeDrawerOpen.value &&
+      !route.path.startsWith("/admin/demo") &&
+      !route.path.startsWith("/admin/setup") &&
+      route.path !== "/user/notices"
+    ) {
+      lastAutoOpenedAnnouncementTs = latest;
+      openNoticeDrawer("announcements");
     }
-    userNoticeHasNew.value = latestTs > seenTs;
   } catch {
     // ignore
   }
@@ -1047,11 +1100,34 @@ watch(
   },
 );
 
+function onGPURequestsUpdatedEvent(event: Event) {
+  const count = Number((event as CustomEvent)?.detail?.pending_incoming_count || 0);
+  userGPURequestPendingCount.value = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+}
+
+async function loadUserGPURequestBadge() {
+  if (!canLoadUserPoints()) {
+    userGPURequestPendingCount.value = 0;
+    return;
+  }
+  try {
+    const client = new ApiClient(settingsState.baseUrl, { csrfToken: authState.csrfToken });
+    const r = await client.userNodeGPURequests();
+    const count = Number(r.pending_incoming_count || 0);
+    userGPURequestPendingCount.value = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+  } catch {
+    // ignore
+  }
+}
+
 onMounted(() => {
   window.addEventListener("gpuops-announcement-seen", loadUserNoticeState);
   window.addEventListener("gpuops-points-seen", loadUserPointsState);
+  window.addEventListener("gpuops-open-notice-drawer", onOpenNoticeDrawerEvent);
+  window.addEventListener("gpuops-gpu-requests-updated", onGPURequestsUpdatedEvent);
   document.addEventListener("visibilitychange", onVisibilityChange);
   window.addEventListener("keydown", onFeatureSearchShortcut);
+  void loadUserGPURequestBadge();
 });
 
 onBeforeUnmount(() => {
@@ -1064,6 +1140,8 @@ onBeforeUnmount(() => {
   }
   window.removeEventListener("gpuops-announcement-seen", loadUserNoticeState);
   window.removeEventListener("gpuops-points-seen", loadUserPointsState);
+  window.removeEventListener("gpuops-open-notice-drawer", onOpenNoticeDrawerEvent);
+  window.removeEventListener("gpuops-gpu-requests-updated", onGPURequestsUpdatedEvent);
   document.removeEventListener("visibilitychange", onVisibilityChange);
   window.removeEventListener("keydown", onFeatureSearchShortcut);
 });
@@ -1397,6 +1475,30 @@ onBeforeUnmount(() => {
   gap: 8px;
   align-items: center;
   flex: 0 0 auto;
+}
+.notice-trigger {
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border: 1px solid #dbe3ef;
+  border-radius: 10px;
+  color: #1e293b;
+  background: rgba(255, 255, 255, .88);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color .2s ease, box-shadow .2s ease, color .2s ease;
+}
+.notice-trigger:hover {
+  border-color: #93b4e8;
+  color: #1d4ed8;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, .1);
+}
+.notice-badge {
+  display: inline-flex;
+  align-items: center;
 }
 .user-menu-trigger {
   min-width: 148px;
