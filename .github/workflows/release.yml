@@ -1,0 +1,280 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (e.g. v3.3.0; leave empty to use current ref)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Pre-release Verification
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: gpuops
+          POSTGRES_DB: gpuops_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gpuops -d gpuops_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      GPUOPS_TEST_DATABASE_URL: postgres://gpuops@127.0.0.1:5432/gpuops_test?sslmode=disable
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.6"
+          cache: true
+          cache-dependency-path: |
+            controller/go.sum
+            node-agent/go.sum
+
+      - name: Go vet & tests (with PostgreSQL 18)
+        run: |
+          go vet ./controller/... ./node-agent/...
+          go test -count=1 ./controller/... ./node-agent/...
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "20.20.0"
+
+      - name: Build Web UI & check translations
+        working-directory: web
+        run: |
+          npm install --global pnpm@10.28.2
+          pnpm install --frozen-lockfile
+          pnpm build
+          node scripts/check-ui-translations.mjs
+
+      - name: Check scripts & docs
+        run: |
+          bash -n scripts/*.sh
+          bash scripts/check_docs.sh
+
+  docker:
+    name: Build & Push Multi-Arch Docker Image
+    needs: verify
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.meta.outputs.tags }}
+      digest: ${{ steps.build.outputs.digest }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Compute build metadata
+        id: build_info
+        run: |
+          echo "commit=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+          echo "build_at=$(date -u '+%Y%m%dT%H%M%SZ')" >> "$GITHUB_OUTPUT"
+          echo "repo_lower=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ steps.build_info.outputs.repo_lower }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+
+      - name: Build and push controller image (amd64 + arm64)
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            CONTROLLER_COMMIT=${{ steps.build_info.outputs.commit }}
+            CONTROLLER_BUILD_AT=${{ steps.build_info.outputs.build_at }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  artifacts:
+    name: Build Release Binaries & Web Dist
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.6"
+          cache: true
+          cache-dependency-path: |
+            controller/go.sum
+            node-agent/go.sum
+
+      - name: Setup Node.js & pnpm
+        uses: actions/setup-node@v7
+        with:
+          node-version: "20.20.0"
+
+      - name: Install pnpm
+        run: npm install --global pnpm@10.28.2
+
+      - name: Build standard amd64 release bundle + arm64 binaries
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          COMMIT="$(git rev-parse --short=12 HEAD)"
+          BUILD_AT="$(date -u '+%Y%m%dT%H%M%SZ')"
+          OUT="release-assets"
+          mkdir -p "${OUT}"
+
+          # 1. Standard Linux amd64 bundle via official build_release_artifacts.sh
+          CGO_ENABLED=0 bash scripts/build_release_artifacts.sh --ref HEAD --out-dir "${OUT}/bundle-amd64"
+          tar -C "${OUT}/bundle-amd64" -czf "${OUT}/bursar-${TAG}-linux-amd64.tar.gz" .
+          cp "${OUT}/bundle-amd64/web-dist.tar.gz" "${OUT}/bursar-${TAG}-web-dist.tar.gz"
+          cp "${OUT}/bundle-amd64/gpu-controller" "${OUT}/gpu-controller-${TAG}-linux-amd64"
+          cp "${OUT}/bundle-amd64/node-agent" "${OUT}/node-agent-${TAG}-linux-amd64"
+
+          # 2. Static Linux arm64 binaries for controller & node-agent
+          (
+            cd controller
+            CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false \
+              -ldflags "-s -w -X main.controllerCommit=${COMMIT} -X main.controllerBuildAt=${BUILD_AT}" \
+              -o "../${OUT}/gpu-controller-${TAG}-linux-arm64" .
+          )
+          (
+            cd node-agent
+            CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false \
+              -ldflags "-s -w -X main.agentCommit=${COMMIT} -X main.agentBuildAt=${BUILD_AT}" \
+              -o "../${OUT}/node-agent-${TAG}-linux-arm64" .
+          )
+
+          # 3. Clean staging dir and write unified SHA256SUMS
+          rm -rf "${OUT}/bundle-amd64"
+          (
+            cd "${OUT}"
+            sha256sum \
+              "bursar-${TAG}-linux-amd64.tar.gz" \
+              "bursar-${TAG}-web-dist.tar.gz" \
+              "gpu-controller-${TAG}-linux-amd64" \
+              "node-agent-${TAG}-linux-amd64" \
+              "gpu-controller-${TAG}-linux-arm64" \
+              "node-agent-${TAG}-linux-arm64" > SHA256SUMS
+            cat SHA256SUMS
+          )
+
+      - name: Upload release assets artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [docker, artifacts]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          DOCKER_DIGEST: ${{ needs.docker.outputs.digest }}
+        run: |
+          set -euo pipefail
+          REPO_LOWER="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          PRERELEASE_FLAG=""
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          sed 's/^          //' > release-notes.md <<EOF
+          ## Container Image (GHCR)
+
+          Multi-arch (\`linux/amd64\`, \`linux/arm64\`) controller image with SBOM & provenance attestation:
+
+          \`\`\`bash
+          docker pull ghcr.io/${REPO_LOWER}:${TAG#v}
+          \`\`\`
+
+          - Digest: \`${DOCKER_DIGEST}\`
+
+          ## Release Assets
+
+          - \`bursar-${TAG}-linux-amd64.tar.gz\`: full controller + node-agent + web/dist + deployment scripts bundle
+          - \`bursar-${TAG}-web-dist.tar.gz\`: prebuilt Web UI static bundle
+          - \`gpu-controller-${TAG}-linux-{amd64,arm64}\`: static controller binaries
+          - \`node-agent-${TAG}-linux-{amd64,arm64}\`: static node-agent binaries
+          - \`SHA256SUMS\`: SHA-256 checksums for all release assets
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "Bursar ${TAG}" \
+              --notes-file release-notes.md \
+              --generate-notes \
+              ${PRERELEASE_FLAG}
+          fi

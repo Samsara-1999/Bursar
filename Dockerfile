@@ -17,15 +17,22 @@ COPY web/ ./
 RUN pnpm build
 
 # ---------- Stage 2: build the controller ----------
-FROM golang:1.26.6-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.6-bookworm AS build
 WORKDIR /src
+
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+ARG CONTROLLER_COMMIT=""
+ARG CONTROLLER_BUILD_AT=""
 
 COPY controller/go.mod controller/go.sum ./controller/
 RUN cd controller && go mod download
 
 COPY controller/ ./controller/
 RUN cd controller \
-    && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/controller .
+    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -buildvcs=false \
+      -ldflags="-s -w -X main.controllerCommit=${CONTROLLER_COMMIT} -X main.controllerBuildAt=${CONTROLLER_BUILD_AT}" \
+      -o /out/controller .
 
 # ---------- Stage 3: runtime ----------
 FROM gcr.io/distroless/static-debian12:nonroot
