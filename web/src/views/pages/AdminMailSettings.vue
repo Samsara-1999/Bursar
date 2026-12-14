@@ -19,16 +19,16 @@
 
     <el-form label-position="top">
       <el-row :gutter="12">
-        <el-col :span="12"><el-form-item label="SMTP 主机 *" required><el-input v-model="form.smtp_host" placeholder="smtp.example.org" /></el-form-item></el-col>
-        <el-col :span="12"><el-form-item label="SMTP 端口 *" required><el-input-number v-model="form.smtp_port" :min="1" :max="65535" style="width: 100%" /></el-form-item></el-col>
+        <el-col :span="12"><el-form-item label="SMTP 主机" required><el-input v-model="form.smtp_host" placeholder="smtp.example.org" /></el-form-item></el-col>
+        <el-col :span="12"><el-form-item label="SMTP 端口" required><el-input-number v-model="form.smtp_port" :min="1" :max="65535" style="width: 100%" /></el-form-item></el-col>
       </el-row>
       <el-row :gutter="12">
-        <el-col :span="12"><el-form-item label="SMTP 用户名 *" required><el-input v-model="form.smtp_user" placeholder="mailer@example.org" /></el-form-item></el-col>
+        <el-col :span="12"><el-form-item label="SMTP 用户名" required><el-input v-model="form.smtp_user" placeholder="mailer@example.org" /></el-form-item></el-col>
         <el-col :span="12"><el-form-item label="SMTP 密码"><el-input v-model="smtpPass" type="password" show-password placeholder="留空表示不修改" /></el-form-item></el-col>
       </el-row>
       <el-row :gutter="12">
-        <el-col :span="12"><el-form-item label="发件邮箱 *" required><el-input v-model="form.from_email" placeholder="建议与 SMTP 用户名一致" /></el-form-item></el-col>
-        <el-col :span="12"><el-form-item label="发件人名称 *" required><el-input v-model="form.from_name" /></el-form-item></el-col>
+        <el-col :span="12"><el-form-item label="发件邮箱" required><el-input v-model="form.from_email" placeholder="建议与 SMTP 用户名一致" /></el-form-item></el-col>
+        <el-col :span="12"><el-form-item label="发件人名称" required><el-input v-model="form.from_name" /></el-form-item></el-col>
       </el-row>
       <el-form-item>
         <template #label>

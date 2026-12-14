@@ -21,8 +21,8 @@
         </div>
       </template>
       <el-form inline>
-        <el-form-item label="用户名 *"><el-input v-model="createForm.username" /></el-form-item>
-        <el-form-item label="初始密码 *"><el-input v-model="createForm.password" type="password" show-password placeholder="请设置强密码" /></el-form-item>
+        <el-form-item label="用户名" required><el-input v-model="createForm.username" /></el-form-item>
+        <el-form-item label="初始密码" required><el-input v-model="createForm.password" type="password" show-password placeholder="请设置强密码" /></el-form-item>
         <el-form-item><el-checkbox v-model="createForm.can_view_board">可看运营看板</el-checkbox></el-form-item>
         <el-form-item><el-checkbox v-model="createForm.can_view_nodes">可看节点状态</el-checkbox></el-form-item>
         <el-form-item><el-checkbox v-model="createForm.can_manage_nodes">可修改节点状态</el-checkbox></el-form-item>
@@ -48,7 +48,7 @@
         </div>
       </template>
       <el-form inline>
-        <el-form-item label="平台用户名 *">
+        <el-form-item label="平台用户名" required>
           <el-select
             v-model="promoteForm.username"
             filterable

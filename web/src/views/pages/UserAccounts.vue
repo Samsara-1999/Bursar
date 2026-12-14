@@ -6,10 +6,26 @@
           <div>
             <h2 class="user-fun-head-title">
               <span>我的节点账号映射</span>
+              <InfoTip
+                :items="[
+                  '已有节点账号：在“绑定已有节点账号”中输入节点编号与账号，发起验证并在节点上执行命令完成绑定。',
+                  '从未分配过节点账号：切换到“新生申请节点账号”提交申请，无需执行验证命令。',
+                ]"
+              />
               <span v-if="headerNeedAttention" class="menu-red-dot" aria-label="账号已开通提醒" />
             </h2>
           </div>
-          <el-button :loading="loading" type="primary" @click="reload">刷新</el-button>
+          <el-space>
+            <el-button
+              v-if="destroyedProvisionCount > 0"
+              size="small"
+              plain
+              @click="showDestroyedProvisionMessages = !showDestroyedProvisionMessages"
+            >
+              {{ showDestroyedProvisionMessages ? "隐藏已销毁密钥" : `历史密钥 (${destroyedProvisionCount})` }}
+            </el-button>
+            <el-button :loading="loading" type="primary" @click="reload">刷新</el-button>
+          </el-space>
         </div>
       </template>
       <el-alert v-if="error" :title="error" type="error" show-icon class="mb" />
@@ -17,39 +33,45 @@
       <div v-if="showFirstGuideRedDots" class="first-guide-banner mb">
         <div class="first-guide-title">
           <span class="menu-red-dot inline-dot" />
-          <span>首次登录请先看这里</span>
+          <span>首次使用提示</span>
+          <InfoTip
+            :items="[
+              '已有可 SSH 登录的节点账号：使用“绑定已有节点账号”发起验证。',
+              '从未分配过节点账号：使用“新生申请节点账号”，无需命令行验证。',
+            ]"
+          />
         </div>
         <div class="first-guide-body">
-          已经有节点账号时，用“绑定已有账号”；从未分配过节点账号时，才使用“新生申请节点账号”，不需要 challenge。
+          已有节点账号请选择“绑定已有节点账号”；从未分配过账号请选择“新生申请节点账号”。
         </div>
         <el-button size="small" type="success" plain class="first-guide-dismiss" @click="dismissFirstGuide">✓ 已了解</el-button>
       </div>
-      <el-card v-if="hasProvisionMessages" class="mb provision-msg-card">
+      <el-card v-if="showProvisionMessagesCard" class="mb provision-msg-card">
         <template #header>
           <div class="head">
-            <div>
+            <div class="panel-title-inline">
               <strong>
                 节点账号密钥通知
                 <span v-if="hasNewProvisionMessage" class="menu-red-dot inline-dot" aria-label="账号已开通提醒" />
               </strong>
-              <div class="mini">密文与解密步骤在这里，提取码请查收注册邮箱。</div>
+              <InfoTip
+                :items="[
+                  '密文与解密入口在此处，提取码请查收注册邮箱。',
+                  '步骤：1) 点击“去解密”自动带入密文 2) 输入邮箱提取码 3) 下载私钥并按 SSH 命令连接。',
+                  '密文首次解密后保留 24 小时，已销毁记录默认自动隐藏，可点击右上角“历史密钥”随时查看。',
+                ]"
+              />
             </div>
+            <el-button
+              v-if="destroyedProvisionCount > 0"
+              size="small"
+              text
+              @click="showDestroyedProvisionMessages = !showDestroyedProvisionMessages"
+            >
+              {{ showDestroyedProvisionMessages ? "隐藏已销毁" : `显示已销毁 (${destroyedProvisionCount})` }}
+            </el-button>
           </div>
         </template>
-        <el-alert
-          title="解密步骤：1) 点击本行“去解密” 2) 自动带入本条密文 3) 输入邮箱中的提取码 4) 下载私钥并按 SSH 命令连接。"
-          type="info"
-          :closable="false"
-          show-icon
-          class="mb"
-        />
-        <el-alert
-          title="密文首次解密后保留 24 小时，请及时下载私钥。"
-          type="warning"
-          :closable="false"
-          show-icon
-          class="mb"
-        />
         <el-table :data="provisionMessagesPager.rows" stripe size="small">
           <el-table-column prop="created_at" label="开通时间" min-width="170" :formatter="tableTimeFormatter" />
           <el-table-column prop="node_id" label="节点编号" width="120" />
@@ -90,8 +112,10 @@
           <div class="path-grid mb">
             <div class="path-panel">
               <div class="panel-head">
-                <strong>发起 challenge</strong>
-                <span class="mini">仅用于你已经拥有、且当前能 SSH 登录的节点账号。</span>
+                <div class="panel-title-inline">
+                  <strong>发起验证</strong>
+                  <InfoTip content="仅用于你已经拥有、且当前能 SSH 登录的节点账号。发起后需在目标节点执行验证命令确认账号归属。" />
+                </div>
               </div>
               <el-alert
                 v-if="bindCooldownUntil"
@@ -110,14 +134,16 @@
                     <el-input v-model="localUsername" placeholder="例如 zhangsan" />
                   </el-form-item>
                 </div>
-                <el-button type="primary" @click="add">发起 challenge</el-button>
+                <el-button type="primary" @click="add">发起验证</el-button>
               </el-form>
             </div>
 
             <div class="path-panel challenge-panel">
               <div class="panel-head">
-                <strong>当前 challenge</strong>
-                <span class="mini">创建后 5 分钟内登录节点执行命令。</span>
+                <div class="panel-title-inline">
+                  <strong>当前验证</strong>
+                  <InfoTip content="发起验证后，请在 5 分钟内 SSH 登录对应节点并执行下方命令完成绑定。" />
+                </div>
               </div>
               <div v-if="activeChallenge" class="challenge-command-box">
                 <div class="challenge-meta">
@@ -131,17 +157,19 @@
                 </div>
                 <div class="payload-actions">
                   <el-button size="small" type="primary" @click="copyText(activeChallenge.claim_command)">复制命令</el-button>
-                  <el-button size="small" @click="copyText(activeChallenge.challenge_token)">复制 token</el-button>
+                  <el-button size="small" @click="copyText(activeChallenge.challenge_token)">复制凭证</el-button>
                 </div>
               </div>
-              <div v-else class="empty-tip">暂无进行中的 challenge。</div>
+              <div v-else class="empty-tip">暂无进行中的验证。</div>
             </div>
           </div>
 
           <div class="path-panel mb">
             <div class="panel-head">
-              <strong>已生效映射</strong>
-              <span class="mini">状态为“已就绪”后表示节点侧身份已经对齐。</span>
+              <div class="panel-title-inline">
+                <strong>已生效映射</strong>
+                <InfoTip content="状态为“已就绪”表示节点侧身份已对齐，可正常使用并计费。" />
+              </div>
             </div>
             <el-alert
               v-if="hasPendingAccounts"
@@ -179,41 +207,25 @@
           <el-card v-if="mappedNodeInfos.length > 0" class="mb provision-msg-card">
           <template #header>
             <div class="head">
-              <div>
+              <div class="panel-title-inline">
                 <strong>已映射节点价格与存储配额</strong>
-                <div class="mini">仅展示你已成功映射的节点账号。</div>
+                <InfoTip
+                  :width="360"
+                  :items="[
+                    '仅展示你已成功映射的节点账号。请重点关注 CPU/GPU 单价与配额分区，超过硬限制后会禁止写入。',
+                    '大文件建议优先放在 /mnt/{磁盘目录}/{用户名}（本地盘更快），或 /shared/node/{用户名}（单节点独有）、/shared/cluster/{用户名}（全集群共享 NFS），再通过软链接使用。',
+                    '关键数据请及时备份到本地，避免误删或覆盖。',
+                  ]"
+                />
+                <InfoTip
+                  tone="warning"
+                  :width="360"
+                  aria-label="兼容性提醒"
+                  content="兼容性提醒：如少数应用在绑定或账号调整后无法正常启动，可先尝试删除 /home/{用户名}/.cache、.config、.local、.vscode-server 等旧缓存目录后重试，让应用按新的系统身份重新生成。"
+                />
               </div>
             </div>
           </template>
-          <el-alert
-            title="兼容性提醒：如果少数应用在绑定或账号调整后无法正常启动，可先尝试删除 /home/{用户名}/.cache、/home/{用户名}/.config、/home/{用户名}/.local、/home/{用户名}/.vscode-server 等缓存目录后再重试，以此类推。请将 {用户名} 替换为你的节点账号。原理是删除旧缓存文件，让应用按新的系统身份重新生成并重新适配。"
-            type="warning"
-            :closable="false"
-            show-icon
-            class="mb"
-          />
-          <div class="quota-tip-box mb">
-            <div class="quota-tip-head">存储使用提醒</div>
-            <p class="quota-tip-line">
-              请重点关注 <span class="blue-keyword">CPU 单价</span>、<span class="blue-keyword">GPU 单价</span> 和
-              <span class="blue-keyword">配额分区</span>。超过 <span class="blue-keyword">配额分区</span> 的硬限制后会
-              <span class="blue-keyword">禁止写入</span>。
-            </p>
-            <p class="quota-tip-line">
-              建议将大文件优先放到 <span class="blue-keyword">/mnt/{你的磁盘目录}/{用户名}</span> 或
-              <span class="blue-keyword">/shared/node/{用户名}</span>、
-              <span class="blue-keyword">/shared/cluster/{用户名}</span>，再通过
-              <span class="blue-keyword">软链接</span> 使用。
-            </p>
-            <p class="quota-tip-line quota-tip-subline">
-              <span class="blue-keyword">/mnt</span> 下通常是节点本地硬盘，速度更快，且无需经过网络传输；能放本地大文件时，优先使用这里。
-            </p>
-            <p class="quota-tip-line quota-tip-subline">
-              <span class="blue-keyword">/shared/cluster</span> 是所有节点共享的 NFS，
-              <span class="blue-keyword">/shared/node</span> 是每个节点各自独有的目录。
-            </p>
-            <p class="quota-tip-line quota-tip-subline">关键数据请及时备份到本地，避免误删或覆盖。</p>
-          </div>
           <el-table :data="mappedNodeInfos" stripe size="small">
             <el-table-column prop="node_id" label="节点编号" width="120" />
             <el-table-column prop="local_username" label="节点账号" width="150" />
@@ -265,12 +277,14 @@
         <el-tab-pane label="新生申请节点账号" name="open" :disabled="openAccountTabDisabled">
           <div class="path-panel mb">
             <div class="panel-head">
-              <strong>新生节点账号申请</strong>
-              <span class="mini">从未分配过节点账号时使用；此流程不需要 challenge。</span>
+              <div class="panel-title-inline">
+                <strong>新生节点账号申请</strong>
+                <InfoTip content="从未分配过节点账号时使用；提交后由管理员审核并分配节点账号，无需执行命令行验证。" />
+              </div>
             </div>
             <el-alert
               v-if="rows.length > 0 || activeChallenge"
-              title="你已有映射或正在进行 challenge，当前通常不需要提交新账号开通申请。"
+              title="你已有映射或正在进行绑定验证，当前通常不需要提交新账号开通申请。"
               type="info"
               :closable="false"
               show-icon
@@ -330,8 +344,10 @@
 
           <div class="path-panel">
             <div class="panel-head">
-              <strong>我的开通申请记录</strong>
-              <span class="mini">管理员处理结果会显示在这里。</span>
+              <div class="panel-title-inline">
+                <strong>我的开通申请记录</strong>
+                <InfoTip content="管理员审核结果及分配的节点账号会显示在下方列表中。" />
+              </div>
             </div>
             <el-table :data="openRequestsPager.rows" stripe size="small" empty-text="暂无开通申请">
             <el-table-column prop="request_id" label="ID" width="80" />
@@ -378,6 +394,7 @@ import {
 import { settingsState } from "../../lib/settingsStore";
 import { authState } from "../../lib/authStore";
 import KeyDecryptorPanel from "../../components/KeyDecryptorPanel.vue";
+import InfoTip from "../../components/InfoTip.vue";
 import { formatServerDateTime, toServerEpochMs } from "../../lib/time";
 import { writeClipboardText } from "../../lib/clipboard";
 
@@ -392,9 +409,18 @@ const mappedNodeInfos = ref<UserMappedNodeInfo[]>([]);
 const activeChallenge = ref<UserNodeBindChallengeInfo | null>(null);
 const bindCooldown = ref<UserNodeBindCooldown | null>(null);
 const provisionMessages = ref<UserProvisionMessage[]>([]);
+const showDestroyedProvisionMessages = ref(false);
+const visibleProvisionMessages = computed(() =>
+  showDestroyedProvisionMessages.value
+    ? provisionMessages.value
+    : provisionMessages.value.filter((x) => !isMessageDestroyed(x)),
+);
+const destroyedProvisionCount = computed(() =>
+  provisionMessages.value.filter((x) => isMessageDestroyed(x)).length,
+);
 const userRequests = ref<UserRequest[]>([]);
 const userOpenRequests = ref<UserRequest[]>([]);
-const provisionMessagesPager = useClientPager(() => provisionMessages.value);
+const provisionMessagesPager = useClientPager(() => visibleProvisionMessages.value);
 const openRequestsPager = useClientPager(() => userOpenRequests.value);
 const nodeId = ref("");
 const localUsername = ref("");
@@ -408,7 +434,7 @@ const openTaskType = ref("");
 const openUsageIntensity = ref("");
 const openReason = ref("");
 const firstGuideRead = ref(false);
-const accountMode = ref<"existing" | "open">("existing");
+const accountMode = ref<"existing" | "open">(String(route.query.tab || "") === "open" ? "open" : "existing");
 let challengeCountdownTimer: ReturnType<typeof setInterval> | null = null;
 let autoRefreshTimer: ReturnType<typeof setInterval> | null = null;
 const USER_ACCOUNTS_GUIDE_KEY_PREFIX = "gpuops.user_accounts.guide_seen";
@@ -546,7 +572,7 @@ const activeChallengeCountdownText = computed(() => {
   const seconds = remain % 60;
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 });
-const hasProvisionMessages = computed(() => (provisionMessages.value || []).length > 0);
+const showProvisionMessagesCard = computed(() => visibleProvisionMessages.value.length > 0);
 const hasNewProvisionMessage = computed(() =>
   (provisionMessages.value || []).some((x) => !isMessageDestroyed(x) && !String(x.first_decrypted_at || "").trim()),
 );
@@ -856,21 +882,21 @@ async function add() {
     const node = nodeId.value.trim();
     const local = localUsername.value.trim();
     if (!node || !local) {
-      error.value = "请先填写节点编号和节点账号，再发起 challenge";
+      error.value = "请先填写节点编号和节点账号，再发起验证";
       return;
     }
-    const r = await client().userUpsertAccount(node, local, "用户页面发起 challenge 绑定");
+    const r = await client().userUpsertAccount(node, local, "用户页面发起绑定验证");
     activeChallenge.value = r.challenge || null;
     accountMode.value = "existing";
-    success.value = `challenge 已创建：请在 5 分钟内登录节点 ${node} 的账号 ${local} 并执行页面中的 gpuops-claim 命令`;
+    success.value = `验证已创建：请在 5 分钟内登录节点 ${node} 的账号 ${local} 并执行页面中的 gpuops-claim 命令`;
     nodeId.value = "";
     localUsername.value = "";
     await reload();
   } catch (e: any) {
     const activeConflict = parseActiveChallengeConflict(e);
     if (activeConflict.matched) {
-      error.value = "当前已有进行中的 challenge，同一时间只能存在一个绑定挑战";
-      success.value = `进行中的 challenge：${activeConflict.node || "-"} / ${activeConflict.local || "-"}，到期时间 ${formatServerDateTime(activeConflict.expiresAt || "")}`;
+      error.value = "当前已有进行中的验证，同一时间只能存在一个绑定验证";
+      success.value = `进行中的验证：${activeConflict.node || "-"} / ${activeConflict.local || "-"}，到期时间 ${formatServerDateTime(activeConflict.expiresAt || "")}`;
       return;
     }
     const conflict = parseMappingOwnershipConflict(e);
@@ -1049,6 +1075,11 @@ reload();
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 12px;
+}
+.panel-title-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .compact-form :deep(.el-form-item) {
   margin-bottom: 12px;
